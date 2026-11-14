@@ -1533,6 +1533,9 @@ function buildDataPayload(
       continue;
     }
     handledKeys.add(field.key);
+    if (isSignatureLineKey(field.key)) {
+      continue;
+    }
     const rawValue = values[field.key];
     if (field.type === "checkbox") {
       payload[field.key] = Boolean(rawValue);
@@ -2053,6 +2056,18 @@ function getSigWebNumericValue(
   }
 }
 
+/** Phones and tablets (no hover, coarse pointer) never have a Topaz pad: SigWeb is not loaded or probed there. */
+function isTouchOnlyDevice(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  try {
+    return window.matchMedia("(hover: none) and (pointer: coarse)").matches;
+  } catch (_error) {
+    return false;
+  }
+}
+
 function activateSigWebTablet(globalObject: any): string | undefined {
   const captureFunction = resolveSigWebCaptureFunction(globalObject);
   if (!captureFunction) {
@@ -2513,12 +2528,21 @@ function describeRequiredField(field: TemplateField): string {
   return `${name}, page ${field.page + 1}`;
 }
 
+/**
+ * Signature-line fields (key "sigline.<client|staff|other>[.n]", plus ".name" / ".date" / ".title") belong to the
+ * document's signature lines, not to the answers: read-only in the viewer, filled from the token context once the
+ * line is signed, never written to Data JSON and never "missing".
+ */
+function isSignatureLineKey(key: string | undefined): boolean {
+  return typeof key === "string" && key.startsWith("sigline.");
+}
+
 function isViewerRequiredFieldMissing(
   field: TemplateField,
   viewerFieldValues: Record<string, ViewerFieldValue>,
   viewerTemplateValues: Record<string, unknown>
 ): boolean {
-  if (!field.required) {
+  if (!field.required || isSignatureLineKey(field.key)) {
     return false;
   }
 
@@ -3266,6 +3290,12 @@ export default function PdfDesignerCore(
       return;
     }
 
+    if (isTouchOnlyDevice()) {
+      setSigWebState("idle");
+      setSigWebError(null);
+      return;
+    }
+
     if (sigWebUrlResolution.isLoading) {
       setSigWebState("loading");
       setSigWebError(null);
@@ -3275,8 +3305,10 @@ export default function PdfDesignerCore(
     const initializeSigWeb = () => {
       const activationError = activateSigWebTablet(window as any);
       if (activationError) {
+        // Opening the page is not an error: a failed start stays silent. The red alert is shown only when
+        // the user starts a pad signature (prepareSigWebForField / importSignatureFromSigWeb).
         setSigWebState("error");
-        setSigWebError(activationError);
+        setSigWebError(null);
         return;
       }
       setSigWebState("ready");
@@ -3314,23 +3346,18 @@ export default function PdfDesignerCore(
         const captureFunction = resolveSigWebCaptureFunction(window as any);
         if (!captureFunction) {
           setSigWebState("error");
-          setSigWebError(
-            "The installed signature pad software (SigWeb) is not a supported version. Please contact support to update it."
-          );
+          setSigWebError(null);
           return;
         }
         initializeSigWeb();
       })
-      .catch((error) => {
+      .catch((_error) => {
         if (cancelled) {
           return;
         }
+        // No SigWeb on this device: silent on open; the form can still be filled out.
         setSigWebState("error");
-        setSigWebError(
-          error instanceof Error
-            ? error.message
-            : "The signature pad software (SigWeb) could not be loaded. Signatures cannot be captured on this device right now; the form can still be filled out."
-        );
+        setSigWebError(null);
       });
 
     return () => {
@@ -3351,6 +3378,16 @@ export default function PdfDesignerCore(
   const dataJsonValue = useMemo(() => {
     return dataSourceItem?.dataJsonAttr;
   }, [dataSourceItem]);
+  // Viewer on a read-only Data JSON attribute (read-only data view, no write access, locked document): show, do not edit.
+  const isViewerLocked =
+    isViewerMode &&
+    Boolean(
+      dataJsonValue &&
+        dataJsonValue.status === "available" &&
+        dataJsonValue.readOnly
+    );
+  const isViewerLockedRef = useRef(false);
+  isViewerLockedRef.current = isViewerLocked;
 
   const basePdfSource = useMemo(
     () => dataSourceItem?.basePdfSource,
@@ -5461,6 +5498,9 @@ export default function PdfDesignerCore(
 
   const setViewerFieldValue = useCallback(
     (fieldKey: string, value: ViewerFieldValue) => {
+      if (isViewerLockedRef.current) {
+        return;
+      }
       setViewerFieldValues((previousValues) => {
         if (previousValues[fieldKey] === value) {
           return previousValues;
@@ -5733,7 +5773,7 @@ export default function PdfDesignerCore(
       preserveExistingContent = false,
       existingValue?: string
     ): Promise<string | undefined> => {
-      if (typeof window === "undefined") {
+      if (typeof window === "undefined" || isTouchOnlyDevice()) {
         return Promise.resolve(undefined);
       }
       const globalObject = window as any;
@@ -5993,6 +6033,32 @@ export default function PdfDesignerCore(
 
   const renderViewerFieldControl = useCallback(
     (field: TemplateField): ReactElement => {
+      if (isSignatureLineKey(field.key)) {
+        const lineValue = tokenContextValues[field.key];
+        if (field.type === "signature" || field.type === "image") {
+          const lineImage = normalizeSignatureImageFromUnknown(lineValue);
+          return lineImage ? (
+            <img
+              className="pdf-template-designer__viewer-image pdf-template-designer__viewer-sigline"
+              src={lineImage}
+              alt={field.label || "Signature"}
+              draggable={false}
+            />
+          ) : (
+            <div className="pdf-template-designer__viewer-image-placeholder pdf-template-designer__viewer-sigline-open">
+              {field.label || "Signature line"}
+            </div>
+          );
+        }
+        return (
+          <div className="pdf-template-designer__viewer-multi pdf-template-designer__viewer-sigline-text">
+            {lineValue === null || lineValue === undefined
+              ? ""
+              : String(lineValue)}
+          </div>
+        );
+      }
+
       if (field.type === "checkbox") {
         return (
           <label
@@ -6293,6 +6359,7 @@ export default function PdfDesignerCore(
       renderScale,
       setViewerFieldValue,
       viewerTemplateValues,
+      tokenContextValues,
       sigWebState,
       prepareSigWebForField
     ]
@@ -6353,6 +6420,10 @@ export default function PdfDesignerCore(
                           activeViewerSignatureFieldId === field.id
                             ? " is-active"
                             : ""
+                        }${
+                          isViewerLocked || isSignatureLineKey(field.key)
+                            ? " is-locked"
+                            : ""
                         }`}
                         style={{
                           left: field.x * renderScale,
@@ -6371,6 +6442,9 @@ export default function PdfDesignerCore(
                           )
                         }}
                         onPointerDown={() => {
+                          if (isViewerLocked || isSignatureLineKey(field.key)) {
+                            return;
+                          }
                           if (field.type === "signature") {
                             setActiveViewerSignatureFieldId(field.id);
                             setViewerSignatureMessage(null);

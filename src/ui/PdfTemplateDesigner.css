@@ -1516,3 +1516,18 @@
   display: flex;
   gap: 6px;
 }
+
+/* 0.8.0: read-only viewer (read-only Data JSON) and signature-line fields: shown, not editable */
+.pdf-template-designer__viewer-field.is-locked {
+  pointer-events: none;
+}
+.pdf-template-designer__viewer-sigline-open {
+  border: 1px dashed #9ca3af;
+  font-style: italic;
+}
+.pdf-template-designer__viewer-sigline-text {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  padding: 0 2px;
+}

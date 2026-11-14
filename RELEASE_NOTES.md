@@ -1,5 +1,17 @@
 # Release Notes
 
+## 0.8.0 - 2026-11-13
+
+### PDF form documents in Form Studio
+- Signature-line fields: a field whose key starts with `sigline.` (`sigline.client`, `sigline.staff`, `sigline.other`, a second line `sigline.staff.2`, and the text keys `.name`, `.date`, `.title`) belongs to the document's signature lines. In the viewer it is read-only, shows the signature (or text) from the token context once the line is signed, is never written to Data JSON and never counts as a missing required field.
+- Viewer on a read-only Data JSON attribute (read-only data view, no write access): fields are shown but cannot be changed.
+- No XML property change.
+
+## 0.7.3 - 2026-11-12
+
+### Fixes
+- SigWeb: touch devices (no hover, coarse pointer: iPads, phones) never load or probe SigWeb and show no SigWeb message. Elsewhere, a failed SigWeb start on open is silent; the red alert appears only when the user starts a pad signature and the pad cannot be started. Behaviour with a working pad is unchanged.
+
 ## 0.2.0 - 2026-07-13
 
 ### Highlights
