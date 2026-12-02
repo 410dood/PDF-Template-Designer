@@ -1,5 +1,55 @@
 # Release Notes
 
+## 0.10.4 - 2026-12-01
+
+- CHANGE (designer): Check form moved from the toolbar to the right end of the hint line under it, so the toolbar (Design | Preview, Template, View, Edit) stays on one line when the side panels are open. Two lines above the page: toolbar, hint + Check form.
+- CHANGE (Preview): the page box in the toolbar is narrow (48px), like the designer's.
+- No widget XML change.
+
+## 0.10.3 - 2026-12-01
+
+Bill, 12/1: "can we stick it somewhere else so we don't lose more vertical space. Ideally condense most of this to one line or at least 2 lines" (and the same in Form Studio, FormStudioBuilder 0.17.2).
+
+- CHANGE (designer): Design | Preview is the first item of the toolbar line (Template, View, Edit), and Check form moved to the right end of that line; its row of its own is gone. The hint line below now also carries "N signature boxes are not tracked. Select it" (was a bar of its own). Designer: two lines above the page instead of four.
+- CHANGE (Preview): the switch, Desktop | Phone width, Start again and "Sample data, not saved" (details in its tooltip) lead the viewer's own toolbar line (page, zoom, required fields): one line. Phone width now caps the pages at 390px and keeps the toolbar full width.
+- No widget XML change.
+
+## 0.10.2 - 2026-12-01
+
+Bill, 12/1: "Form Studio has a preview, but the PDF form page doesn't."
+
+- NEW (designer): a Design | Preview switch above the canvas, the same head as Form Studio's designer. Preview shows the PDF form as the person filling it in sees it: the viewer on the template being designed (unsaved changes included), with every question, date, dropdown, checkbox and signer place working, and client data filled from the token list's examples (`tokenCatalogSampleAttr`, the samples the token picker already shows). Desktop | Phone width (the pages fit a 390px frame like on a phone) and Start again (empties every answer) sit beside it, with the note "Sample client data from the token list. Nothing you type or sign here is saved."
+- Preview never writes: no Data JSON attribute value, no Save, On change or turn action runs, and the designer's keyboard shortcuts are off while it shows. Design brings back the designer as it was (same selection, same undo history).
+- No widget XML change.
+
+## 0.10.1 - 2026-11-30
+
+- FIX (designer): while placing, only one hint shows: the placing row ("Placing <signer> <tool>. Click the page to place it. Esc stops placing."), which follows Placing for. The generic "Placing <tool>. Click the page to place." line above it is gone (it repeated the hint and could name the wrong signer). The shortcuts line still shows when no tool is picked and shortcut hints are on.
+- No widget XML change.
+
+## 0.10.0 - 2026-11-30
+
+One toolbox for both designers, empty places say why, "Ready to sign?" first, and real shapes (decided by Bill 11/30; Form Studio 0.16.0 builds the same).
+
+- Palette (designer): "Find a tool…" search at the top (matches a tool's name, its group and its earlier name: Select finds Dropdown, Date field finds Date, Check box finds Checkbox, Radio finds Radio buttons, Paragraph finds Fixed text, Divider finds Line; "No tools match your search." when nothing does; Client data items are searched too). Groups in the shared order: Placing for, Fills in, Signs, Form content, Client data, Pages. Fills in: Text field, Date (was Date field), Time (page setting), Dropdown (was Select), Radio buttons (was Radio), Checkbox (was Check box). Form content: Fixed text, Line, Table, Rectangle, Circle, Link, then the page-setting tools (Image, Signature pad, QR code, Barcode, Wide barcode). "Text with client data" moved to the Client data group (it stays under Form content when no client data catalog is bound). Placing for, its default and every showPaletteTool* setting are unchanged. Names only: tool ids, field types, keys and seed labels are as before, so a placed field is stored exactly as in 0.9.0. The inspector Type list and the field list say Text field, Dropdown, Radio buttons, Checkbox, Date.
+- Shapes: Line, Rectangle and Circle draw their shape on the designer canvas and in the viewer (they used to show as labelled text boxes and take typed text in the viewer; Heather 11/30: "I don't see a circle"). Nothing new is stored: a text field keyed line_n / box_n / circle_n is a shape, the same rule as the finished PDF (GenerateFlattenedPdfImpl.shapeOf, which now draws them too). A shape is never a required answer. A line taller than wide is drawn upright. Renaming such a field's key turns it back into a text field.
+- Empty places say why (viewer): once nobody can sign a place any more, an empty place shows a reason in small grey italic text instead of a prompt or a blank: "Not signed" (a signature box that belongs to no signer, after drafting; a signer the document has no line for; a signed line whose signature place is empty; an open line when no line has its turn any more), "Waived" (a waived line, also its date / name / title), "Not initialed" (a signed line's initials place left empty). No word while drafting (no signer rows), with Sign like paper ("__paper"), for a signed line's empty date / name / title, or for a line that still has or will get a turn (that place keeps its prompt and fading). Same rule as Form Studio and the finished PDF (OverlayDocuments.emptyPlaceReasons).
+- Guided turn: a turn that starts by itself (turnStart auto: client signing mode, portal) first shows the bar "Ready to sign{, name}?" / "Read the document first. N to fill in · N to initial · N to sign." with "Start signing", which opens the draw step. A staff-started turn (".pdf-turn-start", turnStart trigger) still goes straight to drawing. The bar carries the turn-bar class, so the pages' one-bar CSS applies as before.
+- No widget XML change.
+
+## 0.9.0 - 2026-11-20
+
+Signers, places and steps (see src/signers.ts).
+
+- Designer: "Placing for" picker; palette grouped into Signs (Signature, Initials, Date signed, Printed name), Fills in and Form content; places carry the colour of their signer; the list and the inspector show signer and kind, never a key; Shift+click selects several places, "Move to" gives them to a signer; "Check form".
+- New field keys: `<signer>.initials.<k>`. New field property `owner` (a signer key): the field is filled in by that signer during their turn.
+- Viewer: places in signer colour, later steps faded; signer states come from the `__lines` member of the token context.
+- Guided turn (new properties `turnFor`, `onTurnFinish` with action variables signature, initials, places, answers): draw once, tap each place, Finish.
+
+## 0.8.1 - 2026-11-19
+
+- Palette: the tool "Signature field" is now called "Signature line" (caption and tooltip only; no XML property change).
+
 ## 0.8.0 - 2026-11-13
 
 ### PDF form documents in Form Studio

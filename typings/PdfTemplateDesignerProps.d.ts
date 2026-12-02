@@ -4,7 +4,7 @@
  * @author Mendix Widgets Framework Team
  */
 import { CSSProperties } from "react";
-import { ActionValue, DynamicValue, EditableValue, ListValue, ListAttributeValue, WebIcon } from "mendix";
+import { ActionValue, DynamicValue, EditableValue, ListValue, Option, ListAttributeValue, WebIcon } from "mendix";
 import { Big } from "big.js";
 
 export interface DataSourceType {
@@ -38,6 +38,10 @@ export type CustomActionButton3RenderModeEnum = "button" | "link";
 export type CustomActionButton3StyleEnum = "default" | "primary" | "success" | "info" | "warning" | "danger" | "link";
 
 export type PageLayoutEnum = "continuous" | "single";
+
+export type TurnForEnum = "none" | "client";
+
+export type TurnStartEnum = "auto" | "trigger";
 
 export interface DataSourcePreviewType {
     templateJsonAttr: string;
@@ -156,6 +160,9 @@ export interface PdfTemplateDesignerContainerProps {
     sigWebScriptUrl?: DynamicValue<string>;
     pageLayout: PageLayoutEnum;
     requiredHighlight?: DynamicValue<boolean>;
+    turnFor: TurnForEnum;
+    turnStart: TurnStartEnum;
+    onTurnFinish?: ActionValue<{ signature: Option<string>; initials: Option<string>; places: Option<string>; answers: Option<string> }>;
 }
 
 export interface PdfTemplateDesignerPreviewProps {
@@ -271,4 +278,7 @@ export interface PdfTemplateDesignerPreviewProps {
     sigWebScriptUrl: string;
     pageLayout: PageLayoutEnum;
     requiredHighlight: string;
+    turnFor: TurnForEnum;
+    turnStart: TurnStartEnum;
+    onTurnFinish: {} | null;
 }

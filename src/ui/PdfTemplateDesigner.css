@@ -1531,3 +1531,734 @@
   height: 100%;
   padding: 0 2px;
 }
+
+/* ---------------------------------------------------------------- signers, places, steps (v0.9.0)
+   One colour per kind of signer: client teal, staff violet, other amber, anyone (not tracked) grey.
+   Blue is the app's action colour and is never a signer. */
+.pdf-template-designer {
+  --pd-client: #0b7a6e;
+  --pd-client-bg: #ddf3ef;
+  --pd-staff: #5b3fd0;
+  --pd-staff-bg: #ebe6fb;
+  --pd-other: #9a5200;
+  --pd-other-bg: #fcebd3;
+  --pd-anyone: #5b6272;
+  --pd-anyone-bg: #e9ebef;
+}
+.pdf-template-designer .is-signer-client { --pd-signer: var(--pd-client); --pd-signer-bg: var(--pd-client-bg); }
+.pdf-template-designer .is-signer-staff { --pd-signer: var(--pd-staff); --pd-signer-bg: var(--pd-staff-bg); }
+.pdf-template-designer .is-signer-other { --pd-signer: var(--pd-other); --pd-signer-bg: var(--pd-other-bg); }
+.pdf-template-designer .is-signer-anyone { --pd-signer: var(--pd-anyone); --pd-signer-bg: var(--pd-anyone-bg); }
+
+.pdf-template-designer__palette-head {
+  margin: 10px 0 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--pd-muted);
+}
+.pdf-template-designer__palette-head:first-child {
+  margin-top: 2px;
+}
+.pdf-template-designer__placing-for {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 0 0 10px;
+  border: 1px solid var(--pd-signer);
+  border-radius: 8px;
+  background: var(--pd-signer-bg);
+  margin-bottom: 2px;
+}
+.pdf-template-designer__placing-for .pdf-template-designer__select {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  background-color: transparent;
+  color: var(--pd-signer);
+  font-weight: 600;
+}
+.pdf-template-designer__signer-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--pd-signer);
+}
+.pdf-template-designer__signer-text {
+  color: var(--pd-signer);
+  font-weight: 600;
+}
+.pdf-template-designer__signer-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-right: 6px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  white-space: nowrap;
+  color: var(--pd-signer);
+  background: var(--pd-signer-bg);
+}
+.pdf-template-designer__signer-chip::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.pdf-template-designer__field-pill-label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+/* a signer's place on the designer page */
+.pdf-template-designer__field.is-signer {
+  border: 1.5px dashed var(--pd-signer);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--pd-signer-bg) 84%, transparent);
+  color: var(--pd-signer) !important;
+}
+.pdf-template-designer__field.is-signer .pdf-template-designer__field-label {
+  padding: 0 6px;
+  align-self: center;
+  font-size: 11px;
+}
+.pdf-template-designer__field.is-signer.is-initials .pdf-template-designer__field-label {
+  padding: 0;
+  width: 100%;
+  text-align: center;
+  font-size: 9.5px;
+}
+.pdf-template-designer__field.is-signer.is-initials .pdf-template-designer__resize-handle {
+  opacity: 0.55;
+}
+.pdf-template-designer__field.is-signer.is-selected {
+  border-style: solid;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--pd-signer) 28%, transparent);
+}
+
+.pdf-template-designer__placing-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 2px 2px 8px;
+}
+.pdf-template-designer__placing-status {
+  font-size: 13px;
+  color: var(--pd-muted);
+  min-width: 0;
+}
+.pdf-template-designer__select-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0 0 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--pd-border);
+  border-radius: 8px;
+  background: #fff;
+  font-size: 13px;
+}
+.pdf-template-designer__select-bar .pdf-template-designer__select {
+  width: auto;
+  min-width: 190px;
+}
+.pdf-template-designer__select-bar--hint {
+  background: #f7f8fa;
+  color: var(--pd-muted);
+}
+.pdf-template-designer__check {
+  margin: 0 0 8px;
+  padding: 10px 12px;
+  border: 1px solid #e6c97a;
+  border-radius: 8px;
+  background: #fff8e1;
+  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pdf-template-designer__check--ok {
+  border-color: #a9d8b9;
+  background: #e9f7ee;
+}
+.pdf-template-designer__check-head,
+.pdf-template-designer__check-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.pdf-template-designer__placing-count {
+  margin: 4px 2px 2px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--pd-muted);
+}
+
+/* ---- a place of a signer in the fill view */
+.pdf-template-designer__viewer-field.is-place {
+  border: 1.5px dashed var(--pd-signer);
+  background: color-mix(in srgb, var(--pd-signer-bg) 85%, transparent) !important;
+  color: var(--pd-signer) !important;
+}
+.pdf-template-designer__viewer-field.is-place.is-done {
+  border-style: solid;
+  background: #fff !important;
+}
+.pdf-template-designer__viewer-field.is-place.is-waiting {
+  opacity: 0.55;
+}
+.pdf-template-designer__viewer-field.is-place .pdf-template-designer__viewer-sigline-open,
+.pdf-template-designer__viewer-field.is-place .pdf-template-designer__viewer-sigline-text {
+  color: var(--pd-signer);
+  font-family: inherit;
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 0 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: transparent;
+  border: 0;
+  justify-content: flex-start;
+  text-align: left;
+}
+.pdf-template-designer__viewer-field.is-place.is-done .pdf-template-designer__viewer-sigline-text {
+  color: #111827;
+  font-weight: 400;
+}
+.pdf-template-designer__viewer-field.is-owned {
+  border-color: var(--pd-signer);
+  box-shadow: inset 0 0 0 1px var(--pd-signer-bg);
+}
+.pdf-template-designer__viewer-field.is-owned.is-mine {
+  background: #fff !important;
+  border-width: 1.5px;
+}
+
+/* ---- the turn of a signer: draw once, tap each place, Finish */
+.pdf-template-designer__viewer.is-turn-hidden {
+  display: none;
+}
+.pdf-template-designer__turn-draw {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 18px 20px;
+  background: #fff;
+  border: 1px solid var(--pd-border);
+  border-radius: 10px;
+  margin: 8px 0;
+}
+.pdf-template-designer__turn-title {
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: #030e31;
+}
+.pdf-template-designer__turn-text {
+  font-size: 14px;
+  line-height: 1.5;
+  color: #4a5166;
+}
+.pdf-template-designer__turn-pads {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  align-items: flex-start;
+}
+.pdf-template-designer__turn-pad {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 100%;
+}
+.pdf-template-designer__turn-pad-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 28px;
+}
+.pdf-template-designer__turn-pad-actions {
+  display: inline-flex;
+  gap: 14px;
+}
+.pdf-template-designer__turn-lab {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #5b6272;
+}
+.pdf-template-designer__turn-link {
+  border: 0;
+  background: none;
+  padding: 4px 0;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  color: #4076f4;
+  cursor: pointer;
+}
+.pdf-template-designer__turn-canvas {
+  border: 2px dashed #b9c3da;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #fff;
+}
+.pdf-template-designer__turn-canvas .pdf-template-designer__signature-placeholder {
+  color: #7a8196;
+  font-size: 14px;
+  font-weight: 400;
+}
+.pdf-template-designer__turn-typed {
+  height: 44px;
+  font-size: 16px;
+}
+.pdf-template-designer__turn-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.pdf-template-designer__turn-btn {
+  min-height: 48px;
+  min-width: 96px;
+  padding: 0 24px;
+  border-radius: 8px;
+  border: 1px solid #c0c3cc;
+  background: #fff;
+  color: #030e31;
+  font: inherit;
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.pdf-template-designer__turn-btn--primary {
+  border-color: #4076f4;
+  background: #4076f4;
+  color: #fff;
+}
+.pdf-template-designer__turn-btn:disabled {
+  background: #e4e7ee;
+  border-color: #e4e7ee;
+  color: #7a8196;
+  cursor: default;
+}
+.pdf-template-designer__turn-btn:focus-visible,
+.pdf-template-designer__turn-link:focus-visible,
+.pdf-template-designer__turn-place:focus-visible {
+  outline: 3px solid rgba(64, 118, 244, 0.45);
+  outline-offset: 2px;
+}
+.pdf-template-designer__turn-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding: 10px 14px;
+  background: #fff;
+  border-top: 1px solid var(--pd-border);
+  box-shadow: 0 -4px 12px rgba(3, 14, 49, 0.06);
+}
+.pdf-template-designer__turn-bar-info {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1 1 260px;
+  font-size: 14px;
+  color: #4a5166;
+}
+.pdf-template-designer__turn-bar-info b {
+  white-space: nowrap;
+  color: #030e31;
+}
+.pdf-template-designer__turn-meter {
+  flex: none;
+  width: 96px;
+  height: 6px;
+  border-radius: 3px;
+  background: #e3e6ec;
+  overflow: hidden;
+}
+.pdf-template-designer__turn-meter i {
+  display: block;
+  height: 100%;
+  background: var(--pd-client);
+}
+.pdf-template-designer__turn-hint.is-warning {
+  color: #9a3412;
+  font-weight: 600;
+}
+.pdf-template-designer__turn-bar-btns {
+  display: flex;
+  gap: 10px;
+}
+.pdf-template-designer__turn-place {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--pd-signer);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.pdf-template-designer__turn-place img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+}
+.pdf-template-designer__viewer-field.is-place.is-mine {
+  opacity: 1;
+  overflow: visible;
+}
+.pdf-template-designer__viewer-field.is-place.is-mine:has(.is-done) {
+  border-style: solid;
+  background: #fff !important;
+}
+.pdf-template-designer__viewer-field.is-place.is-mine:has(.is-current) {
+  border-style: solid;
+  border-width: 2px;
+  background: var(--pd-signer-bg) !important;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--pd-signer) 30%, transparent),
+    0 0 0 9px color-mix(in srgb, var(--pd-signer) 12%, transparent);
+}
+/* a small box is easier to hit than it looks: the tap area reaches past it */
+.pdf-template-designer__viewer-field.is-place.is-mine .pdf-template-designer__turn-place::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+}
+
+/* a place or field of the signer whose turn it is takes taps, also on a locked document */
+.pdf-template-designer__viewer-field.is-locked.is-mine,
+.pdf-template-designer__viewer-field.is-locked.is-mine * {
+  pointer-events: auto;
+}
+.pdf-template-designer__field-list {
+  max-height: 300px;
+}
+
+/* a place the signer left empty on a line that is signed or waived: nothing to show any more */
+.pdf-template-designer__viewer-field.is-place.is-skipped {
+  border-color: transparent;
+  background: transparent !important;
+}
+.pdf-template-designer__viewer-field.is-place.is-skipped > * {
+  visibility: hidden;
+}
+
+/* phone: the bar stacks, buttons share the row */
+@media (max-width: 560px) {
+  .pdf-template-designer__turn-bar-info {
+    flex-basis: 100%;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+  }
+  .pdf-template-designer__turn-bar-btns {
+    flex: 1 1 100%;
+  }
+  .pdf-template-designer__turn-bar-btns .pdf-template-designer__turn-btn {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 0 10px;
+  }
+  .pdf-template-designer__turn-draw {
+    padding: 14px 12px 16px;
+  }
+}
+
+/* captions inside a place scale with the page (a phone shows the page small) */
+.pdf-template-designer__viewer-field.is-place .pdf-template-designer__viewer-sigline-open,
+.pdf-template-designer__viewer-field.is-place .pdf-template-designer__viewer-sigline-text,
+.pdf-template-designer__viewer-field.is-place .pdf-template-designer__turn-place {
+  font-size: var(--pd-place-font, 11px);
+  padding-left: min(8px, 0.5em);
+  padding-right: min(8px, 0.5em);
+}
+
+/* ---- walk9 (2026-11-20): the designer fills the window; its three columns scroll on their own ---- */
+.pdf-template-designer__layout {
+  height: var(--pd-designer-height, calc(100dvh - 32px));
+  min-height: 520px;
+}
+
+.pdf-template-designer__layout > .pdf-template-designer__sidebar,
+.pdf-template-designer__layout > .pdf-template-designer__properties,
+.pdf-template-designer__layout > .pdf-template-designer__canvas {
+  min-height: 0;
+  max-height: 100%;
+}
+
+.pdf-template-designer__layout > .pdf-template-designer__sidebar,
+.pdf-template-designer__layout > .pdf-template-designer__properties {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.pdf-template-designer__viewer--designer {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+/* ---- walk9: a place the signer skipped shows nothing once that signer is done ---- */
+.pdf-template-designer__viewer-field.is-place.is-skipped {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+.pdf-template-designer__viewer-field.is-place.is-skipped::before {
+  display: none;
+}
+
+.pdf-template-designer__viewer-field.is-place.is-skipped > * {
+  visibility: hidden;
+}
+
+/* ---- walk11: note of the signature pad in the staff-started walk ---- */
+.pdf-template-designer__turn-padnote {
+  margin: 8px 0 0;
+  padding: 8px 12px;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: #1f2430;
+  background: #eef3ff;
+  border: 1px solid #c9d6f7;
+}
+
+/* ---- 0.10.0: one toolbox for both designers. The palette starts with "Find a tool…" ---- */
+.pdf-template-designer__palette-search {
+  width: 100%;
+  min-width: 0;
+  margin: 0 0 4px;
+}
+.pdf-template-designer__palette-nomatch {
+  padding: 6px 2px;
+  font-size: 12px;
+}
+
+/* ---- 0.10.0: an empty place that nobody can sign any more says why ("Not signed", "Waived", "Not initialed") ---- */
+.pdf-template-designer__place-reason {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 100%;
+  padding: 0 4px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-style: italic;
+  font-size: var(--pd-place-font, 10px);
+  line-height: 1.1;
+  color: #707682;
+}
+.pdf-template-designer__viewer-field.is-reason,
+.pdf-template-designer__viewer-field.is-place.is-skipped.is-reason {
+  opacity: 1;
+  border-color: transparent;
+  background: transparent !important;
+  box-shadow: none;
+}
+.pdf-template-designer__viewer-field.is-reason::before {
+  display: none;
+}
+.pdf-template-designer__viewer-field.is-place.is-skipped > .pdf-template-designer__place-reason {
+  visibility: visible;
+}
+.pdf-template-designer__viewer-field--signature:has(> .pdf-template-designer__place-reason) {
+  background: transparent;
+}
+.pdf-template-designer__viewer-field--signature:has(> .pdf-template-designer__place-reason)::before {
+  display: none;
+}
+
+/* ---- 0.10.0: Line, Rectangle and Circle draw their shape (designer and viewer), in the field's text colour ---- */
+.pdf-template-designer__field.is-shape,
+.pdf-template-designer__viewer-field.is-shape {
+  border-color: transparent;
+  background: transparent;
+}
+.pdf-template-designer__field.is-shape {
+  outline: 1px dashed rgba(31, 35, 48, 0.25);
+  outline-offset: 1px;
+}
+.pdf-template-designer__field.is-shape.is-selected {
+  outline-color: var(--pd-accent);
+}
+.pdf-template-designer__field.is-shape::after,
+.pdf-template-designer__viewer-field.is-shape > .pdf-template-designer__shape {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  box-sizing: border-box;
+}
+.pdf-template-designer__field.is-shape-box::after,
+.pdf-template-designer__viewer-field.is-shape-box > .pdf-template-designer__shape {
+  border: 1.5px solid currentColor;
+}
+.pdf-template-designer__field.is-shape-circle::after,
+.pdf-template-designer__viewer-field.is-shape-circle > .pdf-template-designer__shape {
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+}
+.pdf-template-designer__field.is-shape-line::after,
+.pdf-template-designer__viewer-field.is-shape-line > .pdf-template-designer__shape {
+  background: linear-gradient(currentColor, currentColor) center / 100% 1.5px no-repeat;
+}
+
+/* ---- 0.10.0: the turn that starts by itself first asks "Ready to sign?" (same bar as the walk) ---- */
+.pdf-template-designer__turn-bar--ready .pdf-template-designer__turn-bar-info b {
+  font-size: 15px;
+}
+.pdf-template-designer__field.is-shape-line.is-shape-vertical::after,
+.pdf-template-designer__viewer-field.is-shape-line.is-shape-vertical > .pdf-template-designer__shape {
+  background-size: 1.5px 100%;
+}
+/* ---- Designer Preview (0.10.2; one line since 0.10.3) ---------------------
+   Design | Preview is the first item of the designer's toolbar line (Check
+   form closes the hint line below it since 0.10.4); in Preview it leads the viewer's
+   toolbar, followed by Desktop | Phone width, Start again and a short note.
+   Same controls as Form Studio's designer. Phone width caps the pages at
+   390px; they fit that width like on a phone. */
+.pdf-template-designer__seg {
+  display: inline-flex;
+  flex: 0 0 auto;
+  border: 1px solid var(--pd-border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: #fff;
+}
+
+.pdf-template-designer__seg-btn {
+  border: 0;
+  background: #fff;
+  color: var(--pd-ink);
+  padding: 5px 11px;
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.35;
+  cursor: pointer;
+}
+
+.pdf-template-designer__seg-btn + .pdf-template-designer__seg-btn {
+  border-left: 1px solid var(--pd-border);
+}
+
+.pdf-template-designer__seg-btn:hover {
+  color: var(--pd-accent-strong);
+}
+
+.pdf-template-designer__seg-btn.is-active {
+  background: color-mix(in srgb, var(--pd-accent) 12%, #fff);
+  color: var(--pd-accent-strong);
+  font-weight: 600;
+}
+
+.pdf-template-designer__mode-group {
+  padding-right: 10px;
+}
+
+/* 0.10.4: Check form sits at the right end of the hint line under the toolbar. */
+.pdf-template-designer__placing-row .pdf-template-designer__check-form {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+/* Preview's page box is as narrow as the designer's. */
+.pdf-template-designer--design-preview .pdf-template-designer__toolbar-jump {
+  width: auto;
+}
+
+.pdf-template-designer--design-preview .pdf-template-designer__toolbar-jump .pdf-template-designer__input {
+  width: 48px;
+  min-width: 0;
+  padding-left: 6px;
+  padding-right: 4px;
+}
+
+.pdf-template-designer__preview-note {
+  font-size: 12px;
+  color: var(--pd-muted);
+  white-space: nowrap;
+}
+
+/* "N signature boxes are not tracked. Select it" in the hint line */
+.pdf-template-designer__placing-note {
+  margin-left: 10px;
+  padding-left: 10px;
+  border-left: 1px solid var(--pd-border);
+  color: var(--pd-ink);
+}
+
+.pdf-template-designer__placing-note .pdf-template-designer__button {
+  margin-left: 4px;
+}
+
+.pdf-template-designer--preview-phone .pdf-template-designer__viewer {
+  width: 100%;
+  max-width: 390px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+/* 0.10.3: the designer's toolbar fits one line next to Design | Preview and
+   Check form: compact buttons, a narrow page box and zoom list. */
+.pdf-template-designer__toolbar--strip {
+  gap: 8px;
+}
+
+.pdf-template-designer__toolbar--strip .pdf-template-designer__action-group {
+  gap: 4px;
+  padding-right: 8px;
+}
+
+.pdf-template-designer__toolbar--strip .pdf-template-designer__button {
+  padding: 5px 8px;
+}
+
+.pdf-template-designer__toolbar--strip .pdf-template-designer__toolbar-jump {
+  width: auto;
+}
+
+.pdf-template-designer__toolbar--strip .pdf-template-designer__toolbar-jump .pdf-template-designer__input {
+  width: 42px;
+  min-width: 0;
+  padding-left: 6px;
+  padding-right: 4px;
+}
+
+.pdf-template-designer__toolbar--strip .pdf-template-designer__select {
+  width: 86px;
+  min-width: 0;
+}

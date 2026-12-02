@@ -26,6 +26,22 @@ import type {
 import { Big } from "big.js";
 import "./ui/PdfTemplateDesigner.css";
 
+import {
+  KIND_LABEL,
+  LineState,
+  PART_LABEL,
+  PART_LABEL_LOWER,
+  SignerRef,
+  checkForm,
+  describeSignerPlaces,
+  nextInitialsKey,
+  parseLineStates,
+  parsePlaceKey,
+  placeIdOf,
+  signerKindOfKey,
+  signersFromKeyOptions
+} from "./signers";
+
 interface PdfDesignerCoreDataSourceItem {
   templateJsonAttr?: EditableValue<string>;
   dataJsonAttr?: EditableValue<string>;
@@ -153,6 +169,8 @@ export interface PdfDesignerCoreProps {
   viewMode?: "designer" | "viewer" | "readOnly";
   pageLayout?: "continuous" | "single";
   requiredHighlight?: DynamicValue<boolean>;
+  turnFor?: "none" | "client";
+  onTurnFinish?: ActionValue;
   showPaletteToolText?: boolean;
   showPaletteToolMultiVariableText?: boolean;
   showPaletteToolSignature?: boolean;
@@ -183,6 +201,27 @@ type FieldType =
   | "radio"
   | "image";
 type FieldAlign = "left" | "center" | "right";
+/** A shape placed with the Line, Rectangle or Circle tool: a text field that draws the shape and holds no value. */
+type FieldShape = "" | "line" | "box" | "circle";
+/* Those tools place text fields keyed line_1, box_2, circle_3 (keyBase + number). The key is what makes a field a
+   shape, here and in the finished PDF (document.actions.GenerateFlattenedPdfImpl.shapeOf, the same rule). */
+const SHAPE_KEY = /^(line|box|circle)_\d+$/;
+
+/** The shape a field draws ("" = an ordinary field). */
+function fieldShapeOf(field: { type: string; key: string }): FieldShape {
+  if (field.type !== "text") {
+    return "";
+  }
+  const match = SHAPE_KEY.exec(field.key || "");
+  return match ? (match[1] as FieldShape) : "";
+}
+
+/** Classes of a shape field on the canvas and in the viewer; a line taller than wide is drawn upright (as in the PDF). */
+function shapeClass(field: { type: string; key: string; w: number; h: number }): string {
+  const shape = fieldShapeOf(field);
+  return shape ? ` is-shape is-shape-${shape}${shape === "line" && field.h > field.w ? " is-shape-vertical" : ""}` : "";
+}
+
 type FieldOrientation = "horizontal" | "vertical";
 type FieldKeySourceMode = "manual" | "datasource" | "json";
 type ViewMode = "designer" | "viewer" | "readOnly";
@@ -238,9 +277,11 @@ interface TemplateField {
   fontSize: number;
   align: FieldAlign;
   required: boolean;
+  /** signer key ("sigline.client") of the signer who fills this field in during their turn; "" = anyone while drafting */
+  owner: string;
 }
 
-type SerializedTemplateField = Omit<TemplateField, "id">;
+type SerializedTemplateField = Omit<TemplateField, "id" | "owner"> & { owner?: string };
 
 interface TemplateDefinition {
   basePdf?: { fileId?: string };
@@ -289,6 +330,26 @@ interface DragState {
   startX: number;
   startY: number;
   startField: TemplateField;
+  /** scroll position of the page area when the drag started (it may scroll while dragging) */
+  startScrollTop: number;
+  startScrollLeft: number;
+}
+
+/** walk9: how far the page area scrolls per tick while the pointer is within EDGE px of its top or bottom edge */
+const DRAG_SCROLL_EDGE = 56;
+const DRAG_SCROLL_STEP = 22;
+function dragScrollStep(host: HTMLElement | null, clientY: number): number {
+  if (!host) {
+    return 0;
+  }
+  const rect = host.getBoundingClientRect();
+  if (clientY < rect.top + DRAG_SCROLL_EDGE && host.scrollTop > 0) {
+    return -DRAG_SCROLL_STEP;
+  }
+  if (clientY > rect.bottom - DRAG_SCROLL_EDGE && host.scrollTop + host.clientHeight < host.scrollHeight - 1) {
+    return DRAG_SCROLL_STEP;
+  }
+  return 0;
 }
 
 interface GuideLine {
@@ -494,6 +555,10 @@ const TOOL_RAIL_ITEMS: Array<{
   h?: number;
   align?: FieldAlign;
   showLabel?: boolean;
+  /** a place of the signer chosen under "Placing for" */
+  place?: "signature" | "initials" | "date" | "name";
+  /** earlier names of the tool, found by the palette search ("Select" finds Dropdown) */
+  aliases?: string;
 }> = [
   {
     id: "text",
@@ -501,14 +566,15 @@ const TOOL_RAIL_ITEMS: Array<{
     glyph: "T",
     tooltip: "Text field",
     label: "Text field",
-    keyBase: "text"
+    keyBase: "text",
+    aliases: "Text input"
   },
   {
     id: "multiVariableText",
     type: "multiVariableText",
     glyph: "MVT",
-    tooltip: "Multi-variable text",
-    label: "Multi-variable text",
+    tooltip: "Text with client data (fills itself)",
+    label: "Text with client data",
     keyBase: "multiVariableText",
     seedLabel: "Multi-variable text",
     w: 220,
@@ -521,6 +587,7 @@ const TOOL_RAIL_ITEMS: Array<{
     tooltip: "Fixed text (output-only: section headers, instructions)",
     label: "Fixed text",
     keyBase: "fixedText",
+    aliases: "Paragraph",
     seedLabel: "",
     seedVariablesSampleData: "Fixed text - edit this in Content",
     showLabel: false,
@@ -544,9 +611,45 @@ const TOOL_RAIL_ITEMS: Array<{
     id: "signature",
     type: "signature",
     glyph: "SIG",
-    tooltip: "Signature field",
-    label: "Signature field",
-    keyBase: "signature"
+    tooltip: "Signature of the signer chosen under Placing for",
+    label: "Signature",
+    keyBase: "signature",
+    place: "signature"
+  },
+  {
+    id: "sigInitials",
+    type: "signature",
+    glyph: "INI",
+    tooltip: "Initials of the signer chosen under Placing for",
+    label: "Initials",
+    keyBase: "initials",
+    place: "initials",
+    w: 36,
+    h: 18
+  },
+  {
+    id: "sigDate",
+    type: "text",
+    glyph: "DT",
+    tooltip: "Date signed: fills itself when the signer signs",
+    label: "Date signed",
+    keyBase: "dateSigned",
+    place: "date",
+    showLabel: false,
+    w: 110,
+    h: 18
+  },
+  {
+    id: "sigName",
+    type: "text",
+    glyph: "NM",
+    tooltip: "Printed name: fills itself when the signer signs",
+    label: "Printed name",
+    keyBase: "printedName",
+    place: "name",
+    showLabel: false,
+    w: 170,
+    h: 18
   },
   {
     id: "table",
@@ -567,6 +670,7 @@ const TOOL_RAIL_ITEMS: Array<{
     label: "Line",
     keyBase: "line",
     seedLabel: "Line",
+    aliases: "Divider",
     w: 180,
     h: 12
   },
@@ -578,6 +682,7 @@ const TOOL_RAIL_ITEMS: Array<{
     label: "Rectangle",
     keyBase: "box",
     seedLabel: "Rectangle",
+    aliases: "Box",
     w: 140,
     h: 80
   },
@@ -639,16 +744,18 @@ const TOOL_RAIL_ITEMS: Array<{
     id: "date",
     type: "date",
     glyph: "CAL",
-    tooltip: "Date field",
-    label: "Date field",
-    keyBase: "date"
+    tooltip: "Date",
+    label: "Date",
+    keyBase: "date",
+    aliases: "Date field"
   },
   {
     id: "time",
     type: "date",
     glyph: "CLK",
-    tooltip: "Time field",
-    label: "Time field",
+    tooltip: "Time",
+    label: "Time",
+    aliases: "Time field",
     keyBase: "time",
     seedLabel: "Time",
     format: "HH:mm",
@@ -659,9 +766,10 @@ const TOOL_RAIL_ITEMS: Array<{
     id: "select",
     type: "select",
     glyph: "SEL",
-    tooltip: "Select",
-    label: "Select",
+    tooltip: "Dropdown",
+    label: "Dropdown",
     keyBase: "select",
+    aliases: "Select",
     seedLabel: "Select",
     w: 140,
     h: 24
@@ -672,15 +780,17 @@ const TOOL_RAIL_ITEMS: Array<{
     glyph: "CHK",
     tooltip: "Checkbox",
     label: "Checkbox",
-    keyBase: "checkbox"
+    keyBase: "checkbox",
+    aliases: "Check box"
   },
   {
     id: "radio",
     type: "radio",
     glyph: "RAD",
-    tooltip: "Radio",
-    label: "Radio",
+    tooltip: "Radio buttons",
+    label: "Radio buttons",
     keyBase: "radio",
+    aliases: "Radio, Radio group",
     seedLabel: "Radio",
     w: 160,
     h: 36
@@ -710,10 +820,20 @@ const TOOL_RAIL_ITEMS: Array<{
     align: "center"
   }
 ];
+/* Palette groups: what a signer signs, what someone fills in, and plain form content. */
+const TOOL_GROUP_SIGNS = ["signature", "sigInitials", "sigDate", "sigName"];
+const TOOL_GROUP_FILLS = ["text", "date", "time", "select", "radio", "checkbox"];
+/* Form content in palette order; "Text with client data" sits under Client data when the client data catalog is there. */
+const TOOL_GROUP_CONTENT = ["fixedText", "line", "table", "box", "circle", "link", "image", "signaturePad", "qr", "barSmall", "barWide", "multiVariableText", "tokenText"];
+const FILL_FIELD_TYPES: FieldType[] = ["checkbox", "text", "date", "select", "radio"];
+const ANYONE_LABEL = "Anyone, not tracked";
 const TOOL_VISIBILITY_PROP_BY_ID: Record<string, keyof PdfDesignerCoreProps> = {
   text: "showPaletteToolText",
   multiVariableText: "showPaletteToolMultiVariableText",
   signature: "showPaletteToolSignature",
+  sigInitials: "showPaletteToolSignature",
+  sigDate: "showPaletteToolSignature",
+  sigName: "showPaletteToolSignature",
   table: "showPaletteToolTable",
   line: "showPaletteToolLine",
   box: "showPaletteToolBox",
@@ -1452,6 +1572,7 @@ function normalizeField(input: any, index: number): TemplateField {
   const fontSize = Math.max(6, toNumber(input?.fontSize, defaults.fontSize));
   const align = isAlign(input?.align) ? input.align : defaults.align;
   const required = Boolean(input?.required);
+  const owner = typeof input?.owner === "string" ? input.owner.trim() : "";
 
   return {
     id,
@@ -1475,7 +1596,8 @@ function normalizeField(input: any, index: number): TemplateField {
     h,
     fontSize,
     align,
-    required
+    required,
+    owner
   };
 }
 
@@ -1589,7 +1711,8 @@ function buildTemplateJson(
       h: field.h,
       fontSize: field.fontSize,
       align: field.align,
-      required: field.required
+      required: field.required,
+      ...(field.owner ? { owner: field.owner } : {})
     })),
     meta: {
       units: "pt",
@@ -1683,7 +1806,8 @@ function areFieldsEqual(
       a.h !== b.h ||
       a.fontSize !== b.fontSize ||
       a.align !== b.align ||
-      a.required !== b.required
+      a.required !== b.required ||
+      a.owner !== b.owner
     ) {
       return false;
     }
@@ -1919,6 +2043,70 @@ function rasterizeImageDataUrlToPng(dataUrl: string): Promise<string> {
         }
         context.drawImage(image, 0, 0, width, height);
         resolve(canvas.toDataURL("image/png"));
+      } catch (_error) {
+        resolve(dataUrl);
+      }
+    };
+    image.onerror = () => resolve(dataUrl);
+    image.src = dataUrl;
+  });
+}
+
+/** The drawing cut down to its ink (plus a small margin): a signature then fills its box instead of a corner of it. */
+function cropInkDataUrl(dataUrl: string): Promise<string> {
+  return new Promise((resolve) => {
+    if (!dataUrl || typeof document === "undefined") {
+      resolve(dataUrl);
+      return;
+    }
+    const image = new Image();
+    image.onload = () => {
+      try {
+        const canvas = document.createElement("canvas");
+        canvas.width = image.naturalWidth;
+        canvas.height = image.naturalHeight;
+        const context = canvas.getContext("2d");
+        if (!context || !canvas.width || !canvas.height) {
+          resolve(dataUrl);
+          return;
+        }
+        context.drawImage(image, 0, 0);
+        const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+        let left = canvas.width;
+        let top = canvas.height;
+        let right = -1;
+        let bottom = -1;
+        for (let y = 0; y < canvas.height; y += 1) {
+          for (let x = 0; x < canvas.width; x += 1) {
+            const offset = (y * canvas.width + x) * 4;
+            const inked = pixels[offset + 3] > 40 && pixels[offset] + pixels[offset + 1] + pixels[offset + 2] < 600;
+            if (inked) {
+              if (x < left) left = x;
+              if (x > right) right = x;
+              if (y < top) top = y;
+              if (y > bottom) bottom = y;
+            }
+          }
+        }
+        if (right < left || bottom < top) {
+          resolve(dataUrl);
+          return;
+        }
+        const margin = 6;
+        const sx = Math.max(0, left - margin);
+        const sy = Math.max(0, top - margin);
+        const sw = Math.min(canvas.width, right + margin + 1) - sx;
+        const sh = Math.min(canvas.height, bottom + margin + 1) - sy;
+        const out = document.createElement("canvas");
+        out.width = sw;
+        out.height = sh;
+        const outContext = out.getContext("2d");
+        if (!outContext) {
+          resolve(dataUrl);
+          return;
+        }
+        outContext.drawImage(canvas, sx, sy, sw, sh, 0, 0, sw, sh);
+        resolve(out.toDataURL("image/png"));
       } catch (_error) {
         resolve(dataUrl);
       }
@@ -2215,6 +2403,39 @@ function applySigWebImageDefaults(globalObject: any): void {
   callOptionalSigWebFunction(globalObject, "SetImageXSize", 500);
   callOptionalSigWebFunction(globalObject, "SetImageYSize", 120);
   callOptionalSigWebFunction(globalObject, "SetImagePenWidth", 4);
+}
+
+/** walk11: any image as a PNG data URL whose near-white pixels are clear (so it sits on the form like a drawing). */
+function padImageToInkPng(dataUrl: string): Promise<string> {
+  return new Promise((resolve) => {
+    const image = new Image();
+    image.onload = () => {
+      try {
+        const canvas = document.createElement("canvas");
+        canvas.width = image.naturalWidth || 500;
+        canvas.height = image.naturalHeight || 120;
+        const context = canvas.getContext("2d");
+        if (!context) {
+          resolve(dataUrl);
+          return;
+        }
+        context.drawImage(image, 0, 0);
+        const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
+        const data = pixels.data;
+        for (let i = 0; i < data.length; i += 4) {
+          if (data[i] > 235 && data[i + 1] > 235 && data[i + 2] > 235) {
+            data[i + 3] = 0;
+          }
+        }
+        context.putImageData(pixels, 0, 0);
+        resolve(canvas.toDataURL("image/png"));
+      } catch (_error) {
+        resolve(dataUrl);
+      }
+    };
+    image.onerror = () => resolve(dataUrl);
+    image.src = dataUrl;
+  });
 }
 
 function captureSignatureFromSigWeb(
@@ -2542,7 +2763,9 @@ function isViewerRequiredFieldMissing(
   viewerFieldValues: Record<string, ViewerFieldValue>,
   viewerTemplateValues: Record<string, unknown>
 ): boolean {
-  if (!field.required || isSignatureLineKey(field.key)) {
+  // a signer's place is filled by signing; a field a signer fills in is checked when that signer finishes the turn;
+  // a shape holds no value
+  if (!field.required || isSignatureLineKey(field.key) || field.owner || fieldShapeOf(field)) {
     return false;
   }
 
@@ -2907,7 +3130,20 @@ export default function PdfDesignerCore(
   const showPrintButton = props.showPrintButton === true;
   const showImportTemplateButton = props.showImportTemplateButton !== false;
   const showReplacePdfButton = props.showReplacePdfButton !== false;
-  const viewMode = normalizeViewMode((props as any).viewMode);
+  const baseViewMode = normalizeViewMode((props as any).viewMode);
+  // Designer Preview (0.10.2): the designer shows the form as the person
+  // filling it in sees it (the viewer, on the template being designed, with
+  // the token list's sample client data). Nothing typed or signed there is
+  // saved and no page action runs. Same head as Form Studio's designer.
+  const [designPreview, setDesignPreview] = useState(false);
+  const [designPreviewPhone, setDesignPreviewPhone] = useState(false);
+  const [designPreviewReset, setDesignPreviewReset] = useState(0);
+  const isDesignPreview = baseViewMode === "designer" && designPreview;
+  const designPreviewRef = useRef(false);
+  designPreviewRef.current = isDesignPreview;
+  const viewMode: typeof baseViewMode = isDesignPreview
+    ? "viewer"
+    : baseViewMode;
   const isViewerMode = viewMode === "viewer";
   const isReadOnlyMode = viewMode === "readOnly";
   const isContinuousLayout =
@@ -3124,6 +3360,7 @@ export default function PdfDesignerCore(
     showPropertyDuplicateAction ||
     showPropertyDeleteAction;
   const viewerRef = useRef<HTMLDivElement>(null);
+  const lastDragPointRef = useRef<{ x: number; y: number } | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
   const activePageRenderTaskRef = useRef<PdfjsRenderTask | null>(null);
@@ -3209,6 +3446,12 @@ export default function PdfDesignerCore(
   >(null);
   const [optionDraft, setOptionDraft] = useState("");
   const [imageUploadError, setImageUploadError] = useState<string | null>(null);
+  /* signers (v0.9): who the next place is for ("" = anyone, not tracked; null = not chosen yet, the first signer) */
+  const [placingForChoice, setPlacingForChoice] = useState<string | null>(null);
+  /* palette search ("Find a tool…"): view state only */
+  const [paletteSearch, setPaletteSearch] = useState("");
+  const [extraSelectedIds, setExtraSelectedIds] = useState<string[]>([]);
+  const [checkIssues, setCheckIssues] = useState<Array<{ fieldId?: string; text: string }> | null>(null);
   const imageObjectUrlRef = useRef<string | null>(null);
   const dataSourceItem = useMemo(
     () => props.dataSource?.[0],
@@ -3225,6 +3468,16 @@ export default function PdfDesignerCore(
   const fieldKeySchemaJsonValue = dataSourceItem?.fieldKeySchemaJsonAttr;
   const tokenContextJsonValue = dataSourceItem?.tokenContextJsonAttr;
   const tokenContextValues = useMemo<Record<string, unknown>>(() => {
+    if (isDesignPreview) {
+      // Designer Preview: the token list's examples stand in for a client.
+      const samples: Record<string, unknown> = {};
+      for (const entry of tokenCatalog) {
+        if (entry.sample) {
+          samples[entry.key] = entry.sample;
+        }
+      }
+      return samples;
+    }
     const raw =
       tokenContextJsonValue && tokenContextJsonValue.status === "available"
         ? tokenContextJsonValue.value || ""
@@ -3240,7 +3493,13 @@ export default function PdfDesignerCore(
     } catch (_error) {
       return {};
     }
-  }, [tokenContextJsonValue, tokenContextJsonValue?.status, tokenContextJsonValue?.value]);
+  }, [
+    tokenContextJsonValue,
+    tokenContextJsonValue?.status,
+    tokenContextJsonValue?.value,
+    isDesignPreview,
+    tokenCatalog
+  ]);
 
   const revokeImageObjectUrl = useCallback(() => {
     if (imageObjectUrlRef.current) {
@@ -3372,6 +3631,228 @@ export default function PdfDesignerCore(
     };
   }, [isViewerMode, configuredSigWebUrl, sigWebUrlResolution.isLoading]);
 
+  /* ---------------------------------------------------------------- signers on a document (v0.9) */
+  const lineStates = useMemo<LineState[]>(
+    () => parseLineStates(tokenContextValues.__lines),
+    [tokenContextValues]
+  );
+  const lineByKey = useMemo(() => {
+    const map: Record<string, LineState> = {};
+    for (const line of lineStates) {
+      map[line.key] = line;
+    }
+    return map;
+  }, [lineStates]);
+  /** The line whose turn the widget guides: the first open line of the wanted kind whose step is open. */
+  const turnCandidate = useMemo<LineState | null>(() => {
+    if (!isViewerMode || !props.turnFor || props.turnFor === "none") {
+      return null;
+    }
+    return (
+      lineStates.find((line) => line.kind === props.turnFor && line.status === "open" && line.turn) || null
+    );
+  }, [isViewerMode, lineStates, props.turnFor]);
+  /* walk10: with turnStart "trigger" the turn waits until someone clicks a ".pdf-turn-start" element on the page */
+  const turnStartMode: "auto" | "trigger" = (props as any).turnStart === "trigger" ? "trigger" : "auto";
+  const [turnTriggered, setTurnTriggered] = useState(false);
+  const turnCandidateKey = turnCandidate ? turnCandidate.key : "";
+  const turnCandidateNeedsWalk = useMemo(
+    () =>
+      turnCandidateKey !== "" &&
+      fields.some((field) => {
+        const place = parsePlaceKey(field.key);
+        return place
+          ? place.signerKey === turnCandidateKey && place.part === "initials"
+          : field.owner === turnCandidateKey;
+      }),
+    [fields, turnCandidateKey]
+  );
+  useEffect(() => {
+    setTurnTriggered(false);
+  }, [turnCandidateKey]);
+  useEffect(() => {
+    if (turnStartMode !== "trigger" || !turnCandidateNeedsWalk || turnTriggered) {
+      return;
+    }
+    const onClick = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (!target || !target.closest || !target.closest(".pdf-turn-start")) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      setTurnTriggered(true);
+      window.setTimeout(() => {
+        const host = document.querySelector(".pdf-template-designer__turn-draw");
+        if (host && (host as HTMLElement).scrollIntoView) {
+          (host as HTMLElement).scrollIntoView({ block: "center", behavior: "smooth" });
+        }
+      }, 80);
+    };
+    document.addEventListener("click", onClick, true);
+    return () => document.removeEventListener("click", onClick, true);
+  }, [turnStartMode, turnCandidateNeedsWalk, turnTriggered]);
+  const turnLine = turnStartMode === "trigger" && !turnTriggered ? null : turnCandidate;
+  /* walk11: the signature pad in the staff-started walk. "" = pad off; otherwise the box the pad is signing for. */
+  const [turnPadTarget, setTurnPadTarget] = useState<"" | "signature" | "initials">("");
+  const [turnPadNote, setTurnPadNote] = useState<string | null>(null);
+  const turnPadOffered = turnStartMode === "trigger" && typeof window !== "undefined" && !isTouchOnlyDevice();
+  const turnPadSettersRef = useRef<{ signature: (value: string) => void; initials: (value: string) => void } | null>(null);
+  const armTurnPad = useCallback(
+    (target: "signature" | "initials") => {
+      const globalObject = window as any;
+      const start = () => {
+        const problem = activateSigWebTablet(globalObject);
+        if (problem) {
+          setTurnPadTarget("");
+          setTurnPadNote(problem);
+          return;
+        }
+        clearSigWebTablet(globalObject);
+        setTurnPadTarget(target);
+        setTurnPadNote(
+          target === "signature"
+            ? "Sign on the pad, then click Take from pad."
+            : "Write your initials on the pad, then click Take from pad."
+        );
+      };
+      if (resolveSigWebCaptureFunction(globalObject)) {
+        start();
+        return;
+      }
+      const scriptUrl = resolveTextTemplateValue((props as any).sigWebScriptUrl).value || "/resources/SigWebTablet.js";
+      setTurnPadNote("Looking for the signature pad...");
+      loadExternalScript(scriptUrl)
+        .then(() => {
+          if (resolveSigWebCaptureFunction(globalObject)) {
+            start();
+          } else {
+            setTurnPadNote(SIGWEB_NO_PAD_MESSAGE);
+          }
+        })
+        .catch(() => setTurnPadNote(SIGWEB_NO_PAD_MESSAGE));
+    },
+    [(props as any).sigWebScriptUrl]
+  );
+  const stopTurnPad = useCallback(() => {
+    if (typeof window !== "undefined") {
+      try {
+        clearSigWebTablet(window as any);
+        deactivateSigWebTablet(window as any);
+      } catch (_error) {
+        // the pad may already be gone
+      }
+    }
+    setTurnPadTarget("");
+  }, []);
+  const takeFromTurnPad = useCallback(async () => {
+    const target = turnPadTarget;
+    if (!target || typeof window === "undefined") {
+      return;
+    }
+    const globalObject = window as any;
+    const captureFunction = resolveSigWebCaptureFunction(globalObject);
+    const points = getSigWebPointCount(globalObject);
+    if (!captureFunction || (points !== undefined && points <= 0)) {
+      setTurnPadNote("Nothing on the pad yet. Sign on the pad first, then click Take from pad.");
+      return;
+    }
+    applySigWebImageDefaults(globalObject);
+    const captured = await captureSignatureFromSigWeb(captureFunction);
+    if (!captured) {
+      setTurnPadNote("The pad returned no signature. Sign on the pad again, then click Take from pad.");
+      return;
+    }
+    const ink = await padImageToInkPng(captured);
+    const setters = turnPadSettersRef.current;
+    if (setters) {
+      (target === "signature" ? setters.signature : setters.initials)(ink);
+    }
+    stopTurnPad();
+    setTurnPadNote(null);
+  }, [turnPadTarget, stopTurnPad]);
+  useEffect(() => {
+    // the walk ended or was cancelled: switch the pad off
+    if (!turnLine && turnPadTarget) {
+      stopTurnPad();
+      setTurnPadNote(null);
+    }
+  }, [turnLine, turnPadTarget, stopTurnPad]);
+  /* "Sign like paper": the document type has no steps, so the server sends "__paper". A signer's box is then an
+     ordinary answer of whoever has the document open, stored under "paper.<key>"; the PDF prints it in the same box. */
+  const paperMode = isViewerMode && String(tokenContextValues.__paper) === "true";
+  useEffect(() => {
+    if (!paperMode) {
+      return;
+    }
+    setFields((previous) =>
+      previous.some((field) => isSignatureLineKey(field.key))
+        ? previous.map((field) => (isSignatureLineKey(field.key) ? { ...field, key: `paper.${field.key}` } : field))
+        : previous
+    );
+  }, [paperMode, fields]);
+  /* 0.10.0: once nobody can sign a place any more, an empty place says why (same words and rules as Form Studio and the
+     finished PDF, formstudio.overlay.OverlayDocuments.emptyPlaceReasons). Signer rows exist from "Send for signature" on. */
+  const signingPastDrafting = isViewerMode && !paperMode && lineStates.length > 0;
+  const signingAnyTurn = lineStates.some((line) => line.status === "open" && line.turn);
+  const emptyPlaceReason = useCallback(
+    (field: TemplateField): string => {
+      if (!signingPastDrafting || fieldShapeOf(field)) {
+        return "";
+      }
+      const place = parsePlaceKey(field.key);
+      if (!place) {
+        // a signature box that belongs to no signer: answers are locked once the document left drafting
+        return field.type === "signature" && !field.key.startsWith("paper.") ? "Not signed" : "";
+      }
+      const line = lineByKey[place.signerKey];
+      if (!line) {
+        return "Not signed";
+      }
+      if (line.status === "waived") {
+        return "Waived";
+      }
+      if (line.status === "signed") {
+        return place.part === "initials" ? "Not initialed" : place.part === "signature" ? "Not signed" : "";
+      }
+      return signingAnyTurn ? "" : "Not signed";
+    },
+    [signingPastDrafting, signingAnyTurn, lineByKey]
+  );
+  /* "ready": the "Ready to sign?" bar of a turn that starts by itself (0.10.0, as Form Studio); "draw" first when staff
+     started it with "Sign here with the client". */
+  const [turnPhase, setTurnPhase] = useState<"ready" | "draw" | "walk" | "sending">(
+    turnStartMode === "trigger" ? "draw" : "ready"
+  );
+  const turnWalking = turnPhase === "walk" || turnPhase === "sending";
+  const [turnSignature, setTurnSignature] = useState("");
+  const [turnInitials, setTurnInitials] = useState("");
+  const [turnTypedName, setTurnTypedName] = useState("");
+  /* the drawings cut down to their ink: what the places show and what is sent */
+  const [turnSignatureInk, setTurnSignatureInk] = useState("");
+  const [turnInitialsInk, setTurnInitialsInk] = useState("");
+  const [turnUseTyped, setTurnUseTyped] = useState(false);
+  turnPadSettersRef.current = { signature: setTurnSignature, initials: setTurnInitials };
+  const [turnDone, setTurnDone] = useState<Record<string, string>>({});
+  const [turnAnswers, setTurnAnswers] = useState<Record<string, ViewerFieldValue>>({});
+  const [turnIndex, setTurnIndex] = useState(0);
+  const [turnMessage, setTurnMessage] = useState<string | null>(null);
+  const turnLineKey = turnLine ? turnLine.key : "";
+  useEffect(() => {
+    // another signer, or the turn ended: start clean
+    setTurnPhase(turnStartMode === "trigger" ? "draw" : "ready");
+    setTurnSignature("");
+    setTurnInitials("");
+    setTurnTypedName("");
+    setTurnSignatureInk("");
+    setTurnInitialsInk("");
+    setTurnUseTyped(false);
+    setTurnDone({});
+    setTurnAnswers({});
+    setTurnIndex(0);
+    setTurnMessage(null);
+  }, [turnLineKey]);
+
   const templateJsonValue = useMemo(() => {
     return dataSourceItem?.templateJsonAttr;
   }, [dataSourceItem]);
@@ -3418,7 +3899,9 @@ export default function PdfDesignerCore(
   const isDataJsonBound = Boolean(
     dataJsonValue && dataJsonValue.status === "available"
   );
-  const showViewerDataJsonBindingWarning = isViewerMode && !isDataJsonBound;
+  // Designer Preview says itself that nothing is saved.
+  const showViewerDataJsonBindingWarning =
+    isViewerMode && !isDataJsonBound && !isDesignPreview;
   const jsonKeyOptionsState = useMemo(
     () => parseFieldKeyOptionsJson(fieldKeySchemaJsonText),
     [fieldKeySchemaJsonText]
@@ -3612,7 +4095,7 @@ export default function PdfDesignerCore(
       }
       return nextValues;
     });
-  }, [isViewerMode, isDataJsonBound, dataJsonText, fields]);
+  }, [isViewerMode, isDataJsonBound, dataJsonText, fields, designPreviewReset]);
 
   useEffect(() => {
     setPageJumpInput(String(isContinuousLayout ? visiblePage : pageIndex + 1));
@@ -3656,7 +4139,9 @@ export default function PdfDesignerCore(
 
     observer.observe(viewerRef.current);
     return () => observer.disconnect();
-  }, []);
+    // The designer and the viewer (Designer Preview) draw the pages in
+    // different elements: observe the one on screen.
+  }, [isViewerMode, isReadOnlyMode]);
 
   useEffect(() => {
     if (!basePdfId) {
@@ -3946,6 +4431,10 @@ export default function PdfDesignerCore(
 
   const runConfiguredAction = useCallback(
     (actionValue?: { canExecute: boolean; execute: () => void }) => {
+      // Designer Preview never runs a page action (Save, On change, turn).
+      if (designPreviewRef.current) {
+        return;
+      }
       if (actionValue?.canExecute) {
         actionValue.execute();
       }
@@ -3984,6 +4473,10 @@ export default function PdfDesignerCore(
         runOnChangeAction?: boolean;
       } = {}
     ) => {
+      // Designer Preview: answers stay in the widget, nothing is written.
+      if (designPreviewRef.current) {
+        return;
+      }
       const { runSaveAction = false, runOnChangeAction = false } = options;
       const attribute = dataSourceItem?.dataJsonAttr;
       if (attribute && attribute.status === "available") {
@@ -4177,6 +4670,7 @@ export default function PdfDesignerCore(
           | "textColor"
           | "backgroundColor"
           | "required"
+          | "owner"
         >
       >
     ): TemplateField => {
@@ -4244,7 +4738,8 @@ export default function PdfDesignerCore(
         h: fieldHeight,
         fontSize,
         align,
-        required: overrides?.required ?? false
+        required: overrides?.required ?? false,
+        owner: overrides?.owner ?? ""
       };
     },
     [pageIndex, pageSize, snapEnabled]
@@ -4275,6 +4770,7 @@ export default function PdfDesignerCore(
           | "textColor"
           | "backgroundColor"
           | "required"
+          | "owner"
         >
       >
     ) => {
@@ -4308,6 +4804,7 @@ export default function PdfDesignerCore(
           | "textColor"
           | "backgroundColor"
           | "required"
+          | "owner"
         >
       >
     ) => {
@@ -4518,6 +5015,275 @@ export default function PdfDesignerCore(
       (option) => option.value === selectedField.key
     );
   }, [keyInputState, selectedField]);
+
+  /* ---------------------------------------------------------------- signers, places (v0.9) */
+  const formSigners = useMemo<SignerRef[]>(
+    () => signersFromKeyOptions(keyInputState.options),
+    [keyInputState.options]
+  );
+  const signerTitleByKey = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const signer of formSigners) {
+      map[signer.key] = signer.title;
+    }
+    return map;
+  }, [formSigners]);
+  const keyOptionLabelByValue = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const option of keyInputState.options) {
+      map[option.value] = option.label;
+    }
+    return map;
+  }, [keyInputState.options]);
+  const placingFor =
+    placingForChoice === null
+      ? formSigners[0]?.key || ""
+      : formSigners.some((signer) => signer.key === placingForChoice)
+      ? placingForChoice
+      : "";
+  const placingForRef = useRef("");
+  placingForRef.current = placingFor;
+  const signerTitle = useCallback(
+    (signerKey: string): string => {
+      if (!signerKey) {
+        return "Anyone";
+      }
+      const kind = signerKindOfKey(signerKey);
+      return signerTitleByKey[signerKey] || (kind ? `${KIND_LABEL[kind]} (removed)` : signerKey);
+    },
+    [signerTitleByKey]
+  );
+  /** Who a field belongs to: a signer key, or "" for anyone. */
+  const fieldSignerKey = useCallback((field: TemplateField): string => {
+    const place = parsePlaceKey(field.key);
+    return place ? place.signerKey : field.owner || "";
+  }, []);
+  const fieldSignerClass = useCallback(
+    (field: TemplateField): string => {
+      const signerKey = fieldSignerKey(field);
+      if (signerKey) {
+        return ` is-signer is-signer-${signerKindOfKey(signerKey) || "other"}`;
+      }
+      return field.type === "signature" ? " is-signer is-signer-anyone" : "";
+    },
+    [fieldSignerKey]
+  );
+  /** How the field list and the page name a field: never a key. */
+  const describeField = useCallback(
+    (field: TemplateField): { signerKey: string; chip: string; main: string; sub: string; badge: string } => {
+      const place = parsePlaceKey(field.key);
+      const typeNames: Record<FieldType, string> = {
+        text: "Text field",
+        checkbox: "Checkbox",
+        date: "Date",
+        signature: "Signature",
+        multiVariableText: "Text",
+        select: "Dropdown",
+        radio: "Radio buttons",
+        image: "Image"
+      };
+      if (place) {
+        const who = signerTitle(place.signerKey);
+        const sub =
+          place.part === "signature" || place.part === "initials"
+            ? field.label.trim()
+              ? `Shown as "${field.label.trim()}"`
+              : place.part === "initials"
+              ? field.required
+                ? "The signer must initial here"
+                : "The signer may leave it empty"
+              : "Signed in the signer's step"
+            : `Fills itself when ${who} signs`;
+        return {
+          signerKey: place.signerKey,
+          chip: who,
+          main: PART_LABEL[place.part],
+          sub,
+          badge:
+            place.part === "initials"
+              ? field.required
+                ? "required"
+                : "optional"
+              : place.part === "signature"
+              ? "signs"
+              : "auto"
+        };
+      }
+      if (field.type === "signature") {
+        return {
+          signerKey: "",
+          chip: "Anyone",
+          main: "Signature",
+          sub: field.label.trim() || "Not tracked: signed while drafting",
+          badge: "free"
+        };
+      }
+      if (field.owner) {
+        return {
+          signerKey: field.owner,
+          chip: signerTitle(field.owner),
+          main: typeNames[field.type],
+          sub: field.label.trim() || "No caption",
+          badge: field.required ? "required" : "optional"
+        };
+      }
+      const shape = fieldShapeOf(field);
+      if (shape) {
+        const shapeName = shape === "line" ? "Line" : shape === "box" ? "Rectangle" : "Circle";
+        return { signerKey: "", chip: "", main: shapeName, sub: "Form content", badge: "shape" };
+      }
+      const optionLabel = keyOptionLabelByValue[field.key];
+      if (field.type === "multiVariableText") {
+        const text = field.variablesSampleData.trim();
+        return {
+          signerKey: "",
+          chip: "",
+          main: text ? (text.length > 32 ? `${text.slice(0, 32)}…` : text) : "Text",
+          sub: contentHasTokens(text) ? "Client data · fills itself" : "Form content",
+          badge: "text"
+        };
+      }
+      return {
+        signerKey: "",
+        chip: "",
+        main: field.label.trim() || optionLabel || typeNames[field.type],
+        sub: optionLabel ? "Client data · fills itself" : "Filled in while drafting",
+        badge: typeNames[field.type].toLowerCase()
+      };
+    },
+    [keyOptionLabelByValue, signerTitle]
+  );
+  /** Give fields to a signer ("" = anyone). Signatures change their signer; fill-in fields change who fills them in. */
+  const assignFieldsToSigner = useCallback(
+    (fieldIds: string[], signerKey: string) => {
+      const wanted = new Set(fieldIds);
+      applyFieldUpdate((prev) => {
+        const next: TemplateField[] = [];
+        for (const field of prev) {
+          if (!wanted.has(field.id)) {
+            next.push(field);
+            continue;
+          }
+          const place = parsePlaceKey(field.key);
+          const others = [...next, ...prev.slice(next.length + 1)];
+          if (field.type === "signature" || (place && (place.part === "signature" || place.part === "initials"))) {
+            const key = signerKey
+              ? place && place.part === "initials"
+                ? nextInitialsKey(signerKey, others)
+                : signerKey
+              : nextPrefixedFieldKey("signature", others);
+            next.push({ ...field, key, owner: "" });
+          } else if (place) {
+            next.push({
+              ...field,
+              key: signerKey ? `${signerKey}.${place.part}` : nextPrefixedFieldKey("text", others),
+              owner: ""
+            });
+          } else if (FILL_FIELD_TYPES.includes(field.type)) {
+            next.push({ ...field, owner: signerKey });
+          } else {
+            next.push(field);
+          }
+        }
+        return next;
+      });
+    },
+    [applyFieldUpdate]
+  );
+  const allSelectedIds = useMemo(
+    () =>
+      selectedFieldId
+        ? [selectedFieldId, ...extraSelectedIds.filter((id) => id !== selectedFieldId)]
+        : extraSelectedIds,
+    [extraSelectedIds, selectedFieldId]
+  );
+  const freeSignatureIds = useMemo(
+    () => fields.filter((field) => field.type === "signature" && !parsePlaceKey(field.key)).map((field) => field.id),
+    [fields]
+  );
+  const runCheckForm = useCallback(() => {
+    setCheckIssues(checkForm(fieldsRef.current, formSigners));
+  }, [formSigners]);
+  const selectedPlace = selectedField ? parsePlaceKey(selectedField.key) : null;
+  const selectedFieldIsSignerPlace = Boolean(
+    selectedField && (selectedPlace || selectedField.type === "signature")
+  );
+  const designerPlaceCaption = (field: TemplateField): string => {
+    const place = parsePlaceKey(field.key);
+    if (!place) {
+      return "Anyone · signature";
+    }
+    return place.part === "initials"
+      ? "initials"
+      : `${signerTitle(place.signerKey)} · ${PART_LABEL_LOWER[place.part]}`;
+  };
+  const changeSelectedPlacePart = (part: string): void => {
+    if (!selectedField || !selectedPlace) {
+      return;
+    }
+    const signerKey = selectedPlace.signerKey;
+    const others = fieldsRef.current.filter((field) => field.id !== selectedField.id);
+    const key =
+      part === "signature"
+        ? signerKey
+        : part === "initials"
+        ? nextInitialsKey(signerKey, others)
+        : `${signerKey}.${part}`;
+    updateField(selectedField.id, {
+      key,
+      type: part === "signature" || part === "initials" ? "signature" : "text",
+      showLabel: false
+    });
+  };
+  const renderPaletteTool = (item: (typeof TOOL_RAIL_ITEMS)[number], disabledReason?: string): ReactElement => (
+    <button
+      key={`palette_${item.id}`}
+      className={`pdf-template-designer__button pdf-template-designer__palette-tool${
+        placementToolId === item.id ? " is-active" : ""
+      }`}
+      title={disabledReason || item.tooltip}
+      aria-label={item.tooltip}
+      data-tooltip={disabledReason || item.tooltip}
+      onClick={() => handlePlacementSelect(item.id)}
+      onDoubleClick={() => addToolFieldCentered(item)}
+      draggable={!disabledReason}
+      disabled={Boolean(disabledReason)}
+      onDragStart={(event) => handlePaletteDragStart(event, item.id)}
+      type="button"
+    >
+      <span className="pdf-template-designer__palette-tool-icon">{item.glyph}</span>
+      <span className="pdf-template-designer__palette-tool-text">{item.label}</span>
+    </button>
+  );
+  /* Palette groups, in the order both designers share: Fills in, Signs, Form content, Client data (0.10.0). */
+  const toolsInOrder = (ids: string[]): Array<(typeof TOOL_RAIL_ITEMS)[number]> =>
+    ids
+      .map((id) => visibleToolRailItems.find((item) => item.id === id))
+      .filter((item): item is (typeof TOOL_RAIL_ITEMS)[number] => Boolean(item));
+  const allSignTools = toolsInOrder(TOOL_GROUP_SIGNS);
+  const allFillTools = toolsInOrder(TOOL_GROUP_FILLS);
+  const allContentTools = toolsInOrder(TOOL_GROUP_CONTENT).filter(
+    (item) =>
+      !(item.id === "signaturePad" && allSignTools.length > 0) &&
+      // with the client data catalog, "Text with client data" sits in the Client data group
+      !(item.id === "multiVariableText" && hasTokenCatalog)
+  );
+  const clientDataTextTool = hasTokenCatalog ? visibleToolRailItems.find((item) => item.id === "multiVariableText") : undefined;
+  const paletteQuery = paletteSearch.trim().toLowerCase();
+  const toolMatches = (item: (typeof TOOL_RAIL_ITEMS)[number], groupLabel: string): boolean =>
+    !paletteQuery ||
+    `${item.label} ${item.aliases || ""} ${item.tooltip} ${groupLabel}`.toLowerCase().includes(paletteQuery);
+  const paletteFillTools = allFillTools.filter((item) => toolMatches(item, "Fills in"));
+  const paletteSignTools = allSignTools.filter((item) => toolMatches(item, "Signs"));
+  const paletteContentTools = allContentTools.filter((item) => toolMatches(item, "Form content"));
+  const paletteTokenTools = tokenToolItems.filter((item) => toolMatches(item, "Client data auto-filled"));
+  const paletteClientDataText = clientDataTextTool && toolMatches(clientDataTextTool, "Client data") ? clientDataTextTool : undefined;
+  const showClientDataGroup =
+    hasTokenCatalog &&
+    (!paletteQuery || paletteTokenTools.length > 0 || Boolean(paletteClientDataText) || "more client data".includes(paletteQuery));
+  const paletteHasMatches =
+    paletteFillTools.length + paletteSignTools.length + paletteContentTools.length > 0 || showClientDataGroup;
+  const placingKindClass = `is-signer-${signerKindOfKey(placingFor) || "anyone"}`;
   const selectedFieldEnumOptions = useMemo(
     () => normalizeOptionStrings(selectedFieldSourceKeyOption?.options),
     [selectedFieldSourceKeyOption]
@@ -4593,8 +5359,12 @@ export default function PdfDesignerCore(
       }
 
       const scale = renderScale || 1;
-      const deltaX = (event.clientX - dragState.startX) / scale;
-      const deltaY = (event.clientY - dragState.startY) / scale;
+      lastDragPointRef.current = { x: event.clientX, y: event.clientY };
+      const dragHost = viewerRef.current;
+      const deltaX =
+        (event.clientX - dragState.startX + (dragHost ? dragHost.scrollLeft - dragState.startScrollLeft : 0)) / scale;
+      const deltaY =
+        (event.clientY - dragState.startY + (dragHost ? dragHost.scrollTop - dragState.startScrollTop : 0)) / scale;
       const width = pageSize.width || DEFAULT_PAGE_SIZE.width;
       const height = pageSize.height || DEFAULT_PAGE_SIZE.height;
       const relatedFields = fieldsRef.current.filter(
@@ -4712,9 +5482,25 @@ export default function PdfDesignerCore(
       }
     };
 
+    // walk9: keep scrolling while the pointer rests near the top or bottom edge of the page area
+    const scrollTimer = window.setInterval(() => {
+      const point = lastDragPointRef.current;
+      const host = viewerRef.current;
+      if (!point || !host) {
+        return;
+      }
+      const step = dragScrollStep(host, point.y);
+      if (step !== 0) {
+        host.scrollTop += step;
+        handleMove({ clientX: point.x, clientY: point.y } as PointerEvent);
+      }
+    }, 40);
+
     window.addEventListener("pointermove", handleMove);
     window.addEventListener("pointerup", handleUp);
     return () => {
+      window.clearInterval(scrollTimer);
+      lastDragPointRef.current = null;
       window.removeEventListener("pointermove", handleMove);
       window.removeEventListener("pointerup", handleUp);
     };
@@ -4735,6 +5521,13 @@ export default function PdfDesignerCore(
     ) => {
       event.stopPropagation();
       event.preventDefault();
+      if (event.shiftKey && mode === "move") {
+        setExtraSelectedIds((current) =>
+          current.includes(field.id) ? current.filter((id) => id !== field.id) : [...current, field.id]
+        );
+        return;
+      }
+      setExtraSelectedIds([]);
       pushUndoSnapshot();
       setSelectedFieldId(field.id);
       setGuides([]);
@@ -4743,7 +5536,9 @@ export default function PdfDesignerCore(
         mode,
         startX: event.clientX,
         startY: event.clientY,
-        startField: { ...field }
+        startField: { ...field },
+        startScrollTop: viewerRef.current ? viewerRef.current.scrollTop : 0,
+        startScrollLeft: viewerRef.current ? viewerRef.current.scrollLeft : 0
       });
     },
     [pushUndoSnapshot]
@@ -4763,12 +5558,31 @@ export default function PdfDesignerCore(
 
   const buildOverridesForTool = useCallback(
     (tool: (typeof TOOL_RAIL_ITEMS)[number]) => {
+      const placing = placingForRef.current;
+      if (tool.place && placing) {
+        // a place of the chosen signer: the key says whose it is and what it is
+        return {
+          key:
+            tool.place === "signature"
+              ? placing
+              : tool.place === "initials"
+              ? nextInitialsKey(placing, fieldsRef.current)
+              : `${placing}.${tool.place}`,
+          label: "",
+          w: tool.w,
+          h: tool.h,
+          showLabel: false,
+          // walk9: initials must be given unless the form builder says they may be skipped
+          required: tool.place === "initials"
+        };
+      }
       const key = nextPrefixedFieldKey(
         tool.keyBase || tool.id || tool.type,
         fieldsRef.current
       );
       return {
         key,
+        owner: TOOL_GROUP_FILLS.includes(tool.id) ? placing : "",
         label: tool.seedLabel || "",
         variablesSampleData:
           tool.type === "multiVariableText"
@@ -4790,6 +5604,7 @@ export default function PdfDesignerCore(
           | "h"
           | "align"
           | "showLabel"
+          | "owner"
         >
       >;
     },
@@ -5027,6 +5842,11 @@ export default function PdfDesignerCore(
       }
       event.preventDefault();
       event.dataTransfer.dropEffect = "copy";
+      const host = viewerRef.current;
+      const step = dragScrollStep(host, event.clientY);
+      if (host && step !== 0) {
+        host.scrollTop += step;
+      }
     },
     []
   );
@@ -5073,6 +5893,7 @@ export default function PdfDesignerCore(
         return;
       }
       setSelectedFieldId(null);
+      setExtraSelectedIds([]);
     },
     [selectedPlacementTool, placeToolAtClientPoint]
   );
@@ -6033,6 +6854,10 @@ export default function PdfDesignerCore(
 
   const renderViewerFieldControl = useCallback(
     (field: TemplateField): ReactElement => {
+      if (fieldShapeOf(field)) {
+        // Line, Rectangle, Circle: drawn by CSS on the field box (is-shape-*), nothing to fill in
+        return <span className="pdf-template-designer__shape" aria-hidden="true" />;
+      }
       if (isSignatureLineKey(field.key)) {
         const lineValue = tokenContextValues[field.key];
         if (field.type === "signature" || field.type === "image") {
@@ -6084,6 +6909,10 @@ export default function PdfDesignerCore(
         const rawSignatureValue = viewerFieldValues[field.key];
         const signatureValue =
           typeof rawSignatureValue === "string" ? rawSignatureValue : "";
+        const boxReason = signatureValue ? "" : emptyPlaceReason(field);
+        if (boxReason) {
+          return <div className="pdf-template-designer__place-reason">{boxReason}</div>;
+        }
         return (
           <InlineSignatureCanvas
             width={Math.max(20, field.w * renderScale)}
@@ -6361,7 +7190,8 @@ export default function PdfDesignerCore(
       viewerTemplateValues,
       tokenContextValues,
       sigWebState,
-      prepareSigWebForField
+      prepareSigWebForField,
+      emptyPlaceReason
     ]
   );
 
@@ -6374,6 +7204,386 @@ export default function PdfDesignerCore(
       </div>
     );
   }
+
+  /* ---------------------------------------------------------------- the signer's turn (v0.9) */
+  const turnStops = useMemo(() => {
+    if (!turnLine) {
+      return [] as Array<{ field: TemplateField; kind: "signature" | "initials" | "fill"; placeId: string; required: boolean }>;
+    }
+    const mine = fields
+      .filter((field) => {
+        const place = parsePlaceKey(field.key);
+        if (place) {
+          return place.signerKey === turnLine.key && (place.part === "signature" || place.part === "initials");
+        }
+        return field.owner === turnLine.key && FILL_FIELD_TYPES.includes(field.type);
+      })
+      .sort((a, b) => a.page - b.page || a.y - b.y || a.x - b.x);
+    let signatures = 0;
+    let initials = 0;
+    return mine.map((field) => {
+      const place = parsePlaceKey(field.key);
+      if (!place) {
+        return { field, kind: "fill" as const, placeId: "", required: field.required };
+      }
+      if (place.part === "initials") {
+        initials += 1;
+        return { field, kind: "initials" as const, placeId: placeIdOf(place, initials), required: field.required };
+      }
+      signatures += 1;
+      return { field, kind: "signature" as const, placeId: placeIdOf(place, signatures), required: true };
+    });
+  }, [fields, turnLine]);
+  const turnNeedsInitials = turnStops.some((stop) => stop.kind === "initials");
+  /* "1 to fill in · 2 to initial · 1 to sign" for the Ready to sign? bar (Form Studio's wording) */
+  const turnCounts = ((): string => {
+    const fills = turnStops.filter((stop) => stop.kind === "fill").length;
+    const initials = turnStops.filter((stop) => stop.kind === "initials").length;
+    const signs = turnStops.filter((stop) => stop.kind === "signature").length;
+    return [fills ? `${fills} to fill in` : "", initials ? `${initials} to initial` : "", `${Math.max(1, signs)} to sign`]
+      .filter(Boolean)
+      .join(" · ");
+  })();
+  /* how wide the widget is on screen: the measured width, else the scroll area, else the window (a phone) */
+  const turnHostWidth =
+    containerWidth || scrollHost?.clientWidth || (typeof window !== "undefined" ? window.innerWidth : 720);
+  const turnAnswerOf = (field: TemplateField): ViewerFieldValue =>
+    Object.prototype.hasOwnProperty.call(turnAnswers, field.key)
+      ? turnAnswers[field.key]
+      : viewerFieldValues[field.key] ?? (field.type === "checkbox" ? false : "");
+  const isTurnStopDone = (stop: (typeof turnStops)[number]): boolean => {
+    if (stop.kind !== "fill") {
+      return Boolean(turnDone[stop.field.id]);
+    }
+    const value = turnAnswerOf(stop.field);
+    return typeof value === "boolean" ? value : String(value || "").trim().length > 0;
+  };
+  const turnMissing = turnStops.filter((stop) => stop.required && !isTurnStopDone(stop));
+  const revealTurnStop = (index: number): void => {
+    const stop = turnStops[index];
+    if (!stop) {
+      return;
+    }
+    const reveal = (): void => {
+      const host = scrollHost || viewerRef.current;
+      const box = host?.querySelector<HTMLElement>(`[data-field-id="${stop.field.id}"]`);
+      if (!host || !box) {
+        return;
+      }
+      if (host.scrollHeight > host.clientHeight + 4) {
+        // the widget scrolls its own pages: move only that, so the page around it stays where it is
+        const delta =
+          box.getBoundingClientRect().top - host.getBoundingClientRect().top - host.clientHeight / 2 + box.offsetHeight / 2;
+        const sideways =
+          box.getBoundingClientRect().left - host.getBoundingClientRect().left - host.clientWidth / 2 + box.offsetWidth / 2;
+        host.scrollTo({ top: host.scrollTop + delta, left: Math.max(0, host.scrollLeft + sideways), behavior: "smooth" });
+      } else {
+        box.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    };
+    if (!isContinuousLayout && stop.field.page !== pageIndex) {
+      setPageIndex(stop.field.page);
+      window.setTimeout(reveal, 300);
+    } else {
+      window.setTimeout(reveal, 60);
+    }
+  };
+  const goToTurnStop = (index: number): void => {
+    const next = Math.max(0, Math.min(turnStops.length - 1, index));
+    setTurnIndex(next);
+    revealTurnStop(next);
+  };
+  const finishTurn = (): void => {
+    if (turnMissing.length > 0) {
+      const first = turnStops.indexOf(turnMissing[0]);
+      setTurnMessage(
+        turnMissing.length === 1 ? "One place still needs you before you can finish." : `${turnMissing.length} places still need you before you can finish.`
+      );
+      goToTurnStop(first);
+      return;
+    }
+    const places: Record<string, string> = {};
+    const answers: Record<string, ViewerFieldValue> = {};
+    for (const stop of turnStops) {
+      if (stop.kind === "fill") {
+        answers[stop.field.key] = turnAnswerOf(stop.field);
+      } else if (turnDone[stop.field.id]) {
+        places[stop.placeId] = turnDone[stop.field.id];
+      }
+    }
+    const action = props.onTurnFinish as unknown as
+      | { canExecute: boolean; isExecuting: boolean; execute: (variables: Record<string, string>) => void }
+      | undefined;
+    if (!action || !action.canExecute) {
+      setTurnMessage("This page cannot finish the signature. Please ask a staff member for help.");
+      return;
+    }
+    setTurnMessage(null);
+    setTurnPhase("sending");
+    action.execute({
+      signature: turnSignatureInk || turnSignature,
+      initials: turnNeedsInitials ? turnInitialsInk || turnInitials : "",
+      places: JSON.stringify(places),
+      answers: JSON.stringify(answers)
+    });
+    // the server signs and sends new signer states; if it refuses, the turn opens again
+    window.setTimeout(() => setTurnPhase((phase) => (phase === "sending" ? "walk" : phase)), 15000);
+  };
+  const startTurnWalk = (): void => {
+    if (turnStops.length === 0) {
+      finishTurn();
+      return;
+    }
+    void Promise.all([cropInkDataUrl(turnSignature), turnNeedsInitials ? cropInkDataUrl(turnInitials) : Promise.resolve("")]).then(
+      ([signatureInk, initialsInk]) => {
+        setTurnSignatureInk(signatureInk);
+        setTurnInitialsInk(initialsInk);
+        setTurnPhase("walk");
+        setTurnIndex(0);
+        if (turnHostWidth < 560 && zoom < 2) {
+          // a phone shows the whole page across its width: too small to read what is being signed
+          setZoom(2);
+          window.setTimeout(() => revealTurnStop(0), 700);
+          return;
+        }
+        revealTurnStop(0);
+      }
+    );
+  };
+  const tapTurnPlace = (index: number): void => {
+    const stop = turnStops[index];
+    if (!stop || stop.kind === "fill" || turnPhase !== "walk") {
+      return;
+    }
+    setTurnMessage(null);
+    setTurnIndex(index);
+    setTurnDone((current) => {
+      const next = { ...current };
+      if (next[stop.field.id]) {
+        delete next[stop.field.id];
+      } else {
+        next[stop.field.id] = new Date().toISOString();
+      }
+      return next;
+    });
+  };
+  const turnHint = ((): string => {
+    const stop = turnStops[turnIndex];
+    if (!stop) {
+      return "";
+    }
+    if (turnIndex === turnStops.length - 1 && turnMissing.length === 0 && isTurnStopDone(stop)) {
+      return "Check the page, then tap Finish.";
+    }
+    if (stop.kind === "signature") {
+      return isTurnStopDone(stop) ? "Signed. Tap the box to take it back." : "Tap Sign to put your signature here.";
+    }
+    if (stop.kind === "initials") {
+      return isTurnStopDone(stop)
+        ? "Initialed. Tap the box to take it back."
+        : stop.required
+        ? "Add your initials here."
+        : "Add your initials here, or skip this one.";
+    }
+    const caption = stop.field.label.trim();
+    return `${caption || "Fill this in"}${stop.required ? "" : " (you may leave it empty)"}`;
+  })();
+  const turnStop = turnStops[turnIndex];
+  const turnIsLast = turnIndex >= turnStops.length - 1;
+  /** the current stop is a place that is still empty: the bar's main button fills it */
+  const turnNeedsAct = Boolean(turnStop && turnStop.kind !== "fill" && !isTurnStopDone(turnStop));
+  const actOnTurnStop = (): void => {
+    const index = turnIndex;
+    tapTurnPlace(index);
+    if (index < turnStops.length - 1) {
+      window.setTimeout(() => goToTurnStop(index + 1), 450);
+    }
+  };
+  const initialsOfName = (name: string): string =>
+    name
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((part) => part[0].toUpperCase())
+      .join("")
+      .slice(0, 4);
+  /** Signer colour and state of a field in the fill view. */
+  const viewerSignerClass = (field: TemplateField): string => {
+    const place = parsePlaceKey(field.key);
+    const signerKey = place ? place.signerKey : field.owner;
+    if (!signerKey) {
+      return "";
+    }
+    const line = lineByKey[signerKey];
+    const mine = Boolean(turnLine && turnWalking && signerKey === turnLine.key);
+    const reason = place ? emptyPlaceReason(field) : "";
+    return ` is-signer-${signerKindOfKey(signerKey) || "other"}${place ? " is-place" : " is-owned"}${
+      place && place.part === "initials" ? " is-initials" : ""
+    }${line && line.status === "open" && !line.turn && !reason ? " is-waiting" : ""}${reason ? " is-reason" : ""}${
+      place && (tokenContextValues[field.key] || (place.part === "initials" && tokenContextValues[`${place.signerKey}.initials`])) ? " is-done" : ""
+    }${place && line && line.status !== "open" && !tokenContextValues[field.key] && !(place.part === "initials" && tokenContextValues[`${place.signerKey}.initials`]) ? " is-skipped" : ""}${mine ? " is-mine" : ""}`;
+  };
+  const renderTurnFillControl = (field: TemplateField): ReactElement => {
+    const value = turnAnswerOf(field);
+    const set = (next: ViewerFieldValue): void => {
+      setTurnMessage(null);
+      setTurnAnswers((current) => ({ ...current, [field.key]: next }));
+    };
+    const inputStyle = { fontSize: Math.max(8, field.fontSize * renderScale), textAlign: field.align };
+    if (field.type === "checkbox") {
+      return (
+        <label className="pdf-template-designer__viewer-checkbox pdf-template-designer__viewer-checkbox--horizontal">
+          <input type="checkbox" checked={Boolean(value)} onChange={(event) => set(event.target.checked)} />
+          <span>{field.showLabel ? field.label || "" : ""}</span>
+        </label>
+      );
+    }
+    if (field.type === "select") {
+      return (
+        <select
+          className="pdf-template-designer__viewer-input pdf-template-designer__viewer-select"
+          value={String(value || "")}
+          style={inputStyle}
+          onChange={(event) => set(event.target.value)}
+        >
+          <option value="" />
+          {field.options.map((option) => (
+            <option key={option} value={option}>
+              {option}
+            </option>
+          ))}
+        </select>
+      );
+    }
+    if (field.type === "radio") {
+      return (
+        <div className="pdf-template-designer__viewer-radio">
+          {field.options.map((option) => (
+            <label key={option} className="pdf-template-designer__viewer-radio-option">
+              <input type="radio" name={`turn_${field.id}`} checked={value === option} onChange={() => set(option)} />
+              <span>{option}</span>
+            </label>
+          ))}
+        </div>
+      );
+    }
+    return (
+      <input
+        className="pdf-template-designer__viewer-input"
+        type={field.type === "date" ? "date" : "text"}
+        value={String(value || "")}
+        style={inputStyle}
+        onChange={(event) => set(event.target.value)}
+      />
+    );
+  };
+  /** A signer's place in the fill view: what it shows depends on whose turn it is. */
+  const renderSignerPlaceControl = (field: TemplateField): ReactElement => {
+    const place = parsePlaceKey(field.key);
+    if (!place) {
+      return renderTurnFillControl(field);
+    }
+    const line = lineByKey[place.signerKey];
+    const mine = Boolean(turnLine && turnWalking && place.signerKey === turnLine.key);
+    if (mine && (place.part === "signature" || place.part === "initials")) {
+      const index = turnStops.findIndex((stop) => stop.field.id === field.id);
+      const done = Boolean(turnDone[field.id]);
+      const current = index === turnIndex;
+      return (
+        <button
+          type="button"
+          className={`pdf-template-designer__turn-place${done ? " is-done" : ""}${current ? " is-current" : ""}`}
+          aria-label={place.part === "initials" ? "Add your initials here" : "Sign here"}
+          disabled={turnPhase !== "walk"}
+          onClick={() => tapTurnPlace(index)}
+        >
+          {done ? (
+            <img
+              src={place.part === "initials" ? turnInitialsInk || turnInitials : turnSignatureInk || turnSignature}
+              alt=""
+              draggable={false}
+            />
+          ) : current ? (
+            place.part === "initials" ? "Tap" : "Tap to sign"
+          ) : place.part === "initials" ? (
+            ""
+          ) : (
+            "Sign here"
+          )}
+        </button>
+      );
+    }
+    if (mine) {
+      const anySigned = turnStops.some((stop) => stop.kind === "signature" && turnDone[stop.field.id]);
+      return (
+        <div className="pdf-template-designer__viewer-multi pdf-template-designer__viewer-sigline-text">
+          {anySigned
+            ? place.part === "date"
+              ? new Date().toLocaleDateString("en-US")
+              : place.part === "name"
+              ? turnLine?.name || ""
+              : turnLine?.title || ""
+            : place.part === "date"
+            ? "Date fills in"
+            : ""}
+        </div>
+      );
+    }
+    // a signer who signed in one step initials every place: the server sends one value for all of them
+    const value =
+      tokenContextValues[field.key] ??
+      (place.part === "initials" ? tokenContextValues[`${place.signerKey}.initials`] : undefined);
+    if (place.part === "signature" || place.part === "initials") {
+      const image = normalizeSignatureImageFromUnknown(value);
+      if (image) {
+        return (
+          <img
+            className="pdf-template-designer__viewer-image pdf-template-designer__viewer-sigline"
+            src={image}
+            alt={field.label || PART_LABEL[place.part]}
+            draggable={false}
+          />
+        );
+      }
+      const reason = emptyPlaceReason(field);
+      if (reason) {
+        return <div className="pdf-template-designer__place-reason">{reason}</div>;
+      }
+      const caption = !line
+        ? field.label || "Signature line"
+        : line.status !== "open"
+        ? ""
+        : place.part === "initials"
+        ? ""
+        : line.turn
+        ? `${line.title} · sign here`
+        : `${line.title} · opens later`;
+      return (
+        <div className="pdf-template-designer__viewer-image-placeholder pdf-template-designer__viewer-sigline-open">
+          {caption}
+        </div>
+      );
+    }
+    const textReason = value === null || value === undefined || value === "" ? emptyPlaceReason(field) : "";
+    if (textReason) {
+      return <div className="pdf-template-designer__place-reason">{textReason}</div>;
+    }
+    return (
+      <div className="pdf-template-designer__viewer-multi pdf-template-designer__viewer-sigline-text">
+        {value === null || value === undefined || value === ""
+          ? line && line.status === "open"
+            ? PART_LABEL[place.part]
+            : ""
+          : String(value)}
+      </div>
+    );
+  };
+  const turnPadWidth = Math.max(
+    220,
+    Math.min(640, turnHostWidth - (turnNeedsInitials && turnHostWidth >= 620 ? 250 : 36))
+  );
+  const turnInitialsWidth = turnHostWidth >= 620 ? 190 : Math.min(220, turnHostWidth - 36);
+  const turnPadHeight = turnHostWidth >= 620 ? 220 : 170;
 
   const jumpToNextRequired = () => {
     const next = [...missingViewerRequiredFields].sort(
@@ -6424,13 +7634,15 @@ export default function PdfDesignerCore(
                           isViewerLocked || isSignatureLineKey(field.key)
                             ? " is-locked"
                             : ""
+                        }${viewerSignerClass(field)}${
+                          shapeClass(field)
                         }`}
                         style={{
                           left: field.x * renderScale,
                           top: field.y * renderScale,
                           width: field.w * renderScale,
                           height: field.h * renderScale,
-                          backgroundColor: field.transparentBackground
+                          backgroundColor: field.transparentBackground || fieldShapeOf(field)
                             ? "transparent"
                             : normalizeBackgroundColor(
                                 field.backgroundColor,
@@ -6439,7 +7651,8 @@ export default function PdfDesignerCore(
                           color: normalizeHexColor(
                             field.textColor,
                             DEFAULT_FIELD_TEXT_COLOR
-                          )
+                          ),
+                          ...({ "--pd-place-font": `${Math.max(4, Math.min(11, 8.5 * renderScale))}px` } as CSSProperties)
                         }}
                         onPointerDown={() => {
                           if (isViewerLocked || isSignatureLineKey(field.key)) {
@@ -6456,7 +7669,10 @@ export default function PdfDesignerCore(
                           }
                         }}
                       >
-                        {renderViewerFieldControl(field)}
+                        {parsePlaceKey(field.key) ||
+                        (turnLine && turnWalking && field.owner === turnLine.key && FILL_FIELD_TYPES.includes(field.type))
+                          ? renderSignerPlaceControl(field)
+                          : renderViewerFieldControl(field)}
                       </div>
                     ))}
                     {activeViewerSignatureField &&
@@ -6549,10 +7765,105 @@ export default function PdfDesignerCore(
     </Fragment>
   );
 
+  // Designer Preview (0.10.2; 0.10.3 one line): the Design | Preview switch is the first item of the designer's
+  // toolbar line, and in Preview the first item of the viewer's toolbar, followed by Desktop | Phone width, Start
+  // again and a short note. Same controls as Form Studio's designer.
+  const designPreviewSegment =
+    baseViewMode === "designer" ? (
+      <div
+        className="pdf-template-designer__seg"
+        role="group"
+        aria-label="Canvas mode"
+        data-pdf-canvas-head=""
+      >
+        <button
+          type="button"
+          className={`pdf-template-designer__seg-btn${
+            isDesignPreview ? "" : " is-active"
+          }`}
+          aria-pressed={!isDesignPreview}
+          data-pdf-canvas-mode="design"
+          title="Place and edit the fields on the PDF"
+          onClick={() => setDesignPreview(false)}
+        >
+          Design
+        </button>
+        <button
+          type="button"
+          className={`pdf-template-designer__seg-btn${
+            isDesignPreview ? " is-active" : ""
+          }`}
+          aria-pressed={isDesignPreview}
+          data-pdf-canvas-mode="preview"
+          title="Fill in the form as staff or a client would. Nothing is saved."
+          onClick={() => setDesignPreview(true)}
+        >
+          Preview
+        </button>
+      </div>
+    ) : null;
+  const designPreviewControls = isDesignPreview ? (
+    <Fragment>
+      <div
+        className="pdf-template-designer__seg"
+        role="group"
+        aria-label="Preview width"
+      >
+        <button
+          type="button"
+          className={`pdf-template-designer__seg-btn${
+            designPreviewPhone ? "" : " is-active"
+          }`}
+          aria-pressed={!designPreviewPhone}
+          data-pdf-preview-width="desktop"
+          onClick={() => setDesignPreviewPhone(false)}
+        >
+          Desktop
+        </button>
+        <button
+          type="button"
+          className={`pdf-template-designer__seg-btn${
+            designPreviewPhone ? " is-active" : ""
+          }`}
+          aria-pressed={designPreviewPhone}
+          data-pdf-preview-width="phone"
+          onClick={() => setDesignPreviewPhone(true)}
+        >
+          Phone width
+        </button>
+      </div>
+      <button
+        type="button"
+        className="pdf-template-designer__button"
+        data-pdf-preview-reset=""
+        onClick={() => setDesignPreviewReset((count) => count + 1)}
+      >
+        Start again
+      </button>
+      <span
+        className="pdf-template-designer__preview-note"
+        data-pdf-preview-note=""
+        title="Client data comes from the token list's examples. Nothing you type or sign in Preview is saved."
+      >
+        Sample data, not saved
+      </span>
+    </Fragment>
+  ) : null;
+
   if (isViewerMode || isReadOnlyMode) {
     const useScrollableDocumentLayout = isViewerMode || isReadOnlyMode;
     return (
-      <div className={className} style={props.style} tabIndex={props.tabIndex}>
+      <div
+        className={`${className}${
+          isDesignPreview ? " pdf-template-designer--design-preview" : ""
+        }${
+          isDesignPreview && designPreviewPhone
+            ? " pdf-template-designer--preview-phone"
+            : ""
+        }`}
+        style={props.style}
+        tabIndex={props.tabIndex}
+      >
         <div
           className={`pdf-template-designer__canvas${
             useScrollableDocumentLayout
@@ -6570,6 +7881,8 @@ export default function PdfDesignerCore(
             }`}
           >
             <div className="pdf-template-designer__toolbar-group">
+              {designPreviewSegment}
+              {designPreviewControls}
               {isContinuousLayout && pdfDoc ? (
                 <div className="pdf-template-designer__status">
                   Page {visiblePage} of {pageCount}
@@ -6632,6 +7945,7 @@ export default function PdfDesignerCore(
                 <option value={1}>100%</option>
                 <option value={1.25}>125%</option>
                 <option value={1.5}>150%</option>
+                <option value={2}>200%</option>
               </select>
               {isViewerMode && requiredFieldTotal > 0 ? (
                 <button
@@ -6719,12 +8033,160 @@ export default function PdfDesignerCore(
             </div>
           ) : null}
 
+          {turnLine && turnPhase === "draw" ? (
+            <div className="pdf-template-designer__turn-draw">
+              <div className="pdf-template-designer__turn-title">
+                Draw your signature once{turnLine.name ? `, ${turnLine.name}` : ""}
+              </div>
+              <div className="pdf-template-designer__turn-text">
+                You will tap each place on the document to add{" "}
+                {turnNeedsInitials ? "your initials or your signature" : "your signature"}. Nothing is signed until
+                you tap it.
+              </div>
+              <div className="pdf-template-designer__turn-pads">
+                <div className="pdf-template-designer__turn-pad" style={{ width: turnPadWidth }}>
+                  <div className="pdf-template-designer__turn-pad-head">
+                    <span className="pdf-template-designer__turn-lab">Your signature</span>
+                    <span className="pdf-template-designer__turn-pad-actions">
+                      <button
+                        type="button"
+                        className="pdf-template-designer__turn-link"
+                        onClick={() => {
+                          setTurnUseTyped((current) => !current);
+                          setTurnSignature("");
+                          setTurnTypedName("");
+                          if (turnNeedsInitials) {
+                            setTurnInitials("");
+                          }
+                        }}
+                      >
+                        {turnUseTyped ? "Draw instead" : "Type my name instead"}
+                      </button>
+                      {turnPadOffered && !turnUseTyped ? (
+                        <button
+                          type="button"
+                          className="pdf-template-designer__turn-link"
+                          onClick={() => (turnPadTarget === "signature" ? void takeFromTurnPad() : armTurnPad("signature"))}
+                        >
+                          {turnPadTarget === "signature" ? "Take from pad" : "Use signature pad"}
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="pdf-template-designer__turn-link"
+                        onClick={() => {
+                          setTurnSignature("");
+                          setTurnTypedName("");
+                        }}
+                      >
+                        Clear
+                      </button>
+                    </span>
+                  </div>
+                  {turnUseTyped ? (
+                    <input
+                      className="pdf-template-designer__input pdf-template-designer__turn-typed"
+                      type="text"
+                      placeholder="Type your full name"
+                      aria-label="Type your full name"
+                      value={turnTypedName}
+                      onChange={(event) => {
+                        const name = event.target.value;
+                        setTurnTypedName(name);
+                        setTurnSignature(renderTypedSignatureDataUrl(name, turnPadWidth, turnPadHeight));
+                        if (turnNeedsInitials) {
+                          setTurnInitials(renderTypedSignatureDataUrl(initialsOfName(name), turnInitialsWidth, turnPadHeight));
+                        }
+                      }}
+                    />
+                  ) : null}
+                  <div className="pdf-template-designer__turn-canvas" style={{ height: turnPadHeight }}>
+                    <InlineSignatureCanvas
+                      width={turnPadWidth - 4}
+                      height={turnPadHeight - 4}
+                      value={turnSignature}
+                      onChange={setTurnSignature}
+                      placeholderText={turnUseTyped ? "" : "Sign here with your finger"}
+                    />
+                  </div>
+                </div>
+                {turnNeedsInitials ? (
+                  <div className="pdf-template-designer__turn-pad" style={{ width: turnInitialsWidth }}>
+                    <div className="pdf-template-designer__turn-pad-head">
+                      <span className="pdf-template-designer__turn-lab">Your initials</span>
+                      <span className="pdf-template-designer__turn-pad-actions">
+                        {turnPadOffered && !turnUseTyped ? (
+                          <button
+                            type="button"
+                            className="pdf-template-designer__turn-link"
+                            onClick={() => (turnPadTarget === "initials" ? void takeFromTurnPad() : armTurnPad("initials"))}
+                          >
+                            {turnPadTarget === "initials" ? "Take from pad" : "Use pad"}
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          className="pdf-template-designer__turn-link"
+                          onClick={() => setTurnInitials("")}
+                        >
+                          Clear
+                        </button>
+                      </span>
+                    </div>
+                    <div className="pdf-template-designer__turn-canvas" style={{ height: turnPadHeight }}>
+                      <InlineSignatureCanvas
+                        width={turnInitialsWidth - 4}
+                        height={turnPadHeight - 4}
+                        value={turnInitials}
+                        onChange={setTurnInitials}
+                        placeholderText="Your initials"
+                      />
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+              {turnMessage ? <div className="pdf-template-designer__alert">{turnMessage}</div> : null}
+              {turnPadNote ? <div className="pdf-template-designer__turn-padnote">{turnPadNote}</div> : null}
+              <div className="pdf-template-designer__turn-foot">
+                <span className="pdf-template-designer__turn-text">
+                  {[
+                    turnStops.filter((stop) => stop.kind === "fill").length
+                      ? `${turnStops.filter((stop) => stop.kind === "fill").length} to fill in`
+                      : "",
+                    turnStops.filter((stop) => stop.kind === "initials").length
+                      ? `${turnStops.filter((stop) => stop.kind === "initials").length} to initial`
+                      : "",
+                    `${Math.max(1, turnStops.filter((stop) => stop.kind === "signature").length)} to sign`
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </span>
+                {turnStartMode === "trigger" ? (
+                  <button
+                    type="button"
+                    className="pdf-template-designer__turn-btn"
+                    onClick={() => setTurnTriggered(false)}
+                  >
+                    Cancel
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="pdf-template-designer__turn-btn pdf-template-designer__turn-btn--primary"
+                  disabled={!turnSignature || (turnNeedsInitials && !turnInitials)}
+                  onClick={startTurnWalk}
+                >
+                  Start
+                </button>
+              </div>
+            </div>
+          ) : null}
           <div
             className={`pdf-template-designer__viewer${
               useScrollableDocumentLayout
                 ? " pdf-template-designer__viewer--scrolling"
                 : ""
-            }`}
+            }${turnLine && turnPhase === "draw" ? " is-turn-hidden" : ""}`}
             ref={viewerRef}
           >
             {!basePdfId ? (
@@ -6800,6 +8262,76 @@ export default function PdfDesignerCore(
               </div>
             ) : null}
           </div>
+          {turnLine && turnPhase === "ready" ? (
+            <div className="pdf-template-designer__turn-bar pdf-template-designer__turn-bar--ready" role="group" aria-label="Signing">
+              <div className="pdf-template-designer__turn-bar-info">
+                <b>Ready to sign{turnLine.name ? `, ${turnLine.name}` : ""}?</b>
+                <span className="pdf-template-designer__turn-hint">Read the document first. {turnCounts}.</span>
+              </div>
+              <div className="pdf-template-designer__turn-bar-btns">
+                <button
+                  type="button"
+                  className="pdf-template-designer__turn-btn pdf-template-designer__turn-btn--primary"
+                  onClick={() => setTurnPhase("draw")}
+                >
+                  Start signing
+                </button>
+              </div>
+            </div>
+          ) : null}
+          {turnLine && turnWalking ? (
+            <div className="pdf-template-designer__turn-bar" role="group" aria-label="Signing steps">
+              <div className="pdf-template-designer__turn-bar-info">
+                <b>
+                  {Math.min(turnIndex + 1, turnStops.length)} of {turnStops.length}
+                </b>
+                <span className="pdf-template-designer__turn-meter">
+                  <i
+                    style={{
+                      width: `${turnStops.length ? Math.round(((turnIndex + 1) / turnStops.length) * 100) : 100}%`
+                    }}
+                  />
+                </span>
+                <span className={`pdf-template-designer__turn-hint${turnMessage ? " is-warning" : ""}`}>
+                  {turnPhase === "sending" ? "Saving your signature…" : turnMessage || turnHint}
+                </span>
+              </div>
+              <div className="pdf-template-designer__turn-bar-btns">
+                <button
+                  type="button"
+                  className="pdf-template-designer__turn-btn"
+                  disabled={turnPhase === "sending"}
+                  onClick={() => (turnIndex === 0 ? setTurnPhase("draw") : goToTurnStop(turnIndex - 1))}
+                >
+                  Back
+                </button>
+                {turnNeedsAct && turnStop && !turnStop.required ? (
+                  <button
+                    type="button"
+                    className="pdf-template-designer__turn-btn"
+                    disabled={turnPhase === "sending"}
+                    onClick={() => (turnIsLast ? finishTurn() : goToTurnStop(turnIndex + 1))}
+                  >
+                    {turnIsLast ? "Finish" : "Skip"}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="pdf-template-designer__turn-btn pdf-template-designer__turn-btn--primary"
+                  disabled={turnPhase === "sending"}
+                  onClick={() => (turnNeedsAct ? actOnTurnStop() : turnIsLast ? finishTurn() : goToTurnStop(turnIndex + 1))}
+                >
+                  {turnNeedsAct
+                    ? turnStop && turnStop.kind === "initials"
+                      ? "Add initials"
+                      : "Sign"
+                    : turnIsLast
+                    ? "Finish"
+                    : "Next"}
+                </button>
+              </div>
+            </div>
+          ) : null}
         </div>
       </div>
     );
@@ -6826,39 +8358,76 @@ export default function PdfDesignerCore(
             {showPaletteSection ? (
               <div>
                 <div className="pdf-template-designer__palette">
-                  {visibleToolRailItems.map((item) => {
-                    return (
-                      <button
-                        key={`palette_${item.id}`}
-                        className={`pdf-template-designer__button pdf-template-designer__palette-tool${
-                          placementToolId === item.id ? " is-active" : ""
-                        }`}
-                        title={item.tooltip}
-                        aria-label={item.tooltip}
-                        data-tooltip={item.tooltip}
-                        onClick={() => handlePlacementSelect(item.id)}
-                        onDoubleClick={() => addToolFieldCentered(item)}
-                        draggable
-                        onDragStart={(event) =>
-                          handlePaletteDragStart(event, item.id)
-                        }
-                        type="button"
-                      >
-                        <span className="pdf-template-designer__palette-tool-icon">
-                          {item.glyph}
-                        </span>
-                        <span className="pdf-template-designer__palette-tool-text">
-                          {item.label}
-                        </span>
-                      </button>
-                    );
-                  })}
+                  <input
+                    type="search"
+                    className="pdf-template-designer__input pdf-template-designer__palette-search"
+                    placeholder="Find a tool…"
+                    aria-label="Find a tool"
+                    value={paletteSearch}
+                    onChange={(event) => setPaletteSearch(event.target.value)}
+                  />
+                  {allSignTools.length > 0 || allFillTools.length > 0 ? (
+                    <Fragment>
+                      <div className="pdf-template-designer__palette-head">Placing for</div>
+                      <div className={`pdf-template-designer__placing-for ${placingKindClass}`}>
+                        <span className="pdf-template-designer__signer-dot" />
+                        <select
+                          className="pdf-template-designer__select"
+                          value={placingFor}
+                          aria-label="Placing for"
+                          title="Who the next thing you place belongs to"
+                          onChange={(event) => setPlacingForChoice(event.target.value)}
+                        >
+                          {formSigners.map((signer) => (
+                            <option key={signer.key} value={signer.key}>
+                              {signer.title}
+                            </option>
+                          ))}
+                          <option value="">{ANYONE_LABEL}</option>
+                        </select>
+                      </div>
+                      <div className="pdf-template-designer__placing-count">
+                        {placingFor
+                          ? describeSignerPlaces(placingFor, fields) ||
+                            "Nothing on the form yet. Prints on the Signatures page."
+                          : freeSignatureIds.length > 0
+                          ? `${freeSignatureIds.length} signature ${
+                              freeSignatureIds.length === 1 ? "box" : "boxes"
+                            }, signed while drafting`
+                          : "Signed while drafting. No rights, no order."}
+                      </div>
+                    </Fragment>
+                  ) : null}
+                  {paletteFillTools.length > 0 ? (
+                    <div className="pdf-template-designer__palette-head">Fills in</div>
+                  ) : null}
+                  {paletteFillTools.map((item) => renderPaletteTool(item))}
+                  {paletteSignTools.length > 0 ? (
+                    <div className="pdf-template-designer__palette-head">Signs</div>
+                  ) : null}
+                  {paletteSignTools.map((item) =>
+                    renderPaletteTool(
+                      item,
+                      !placingFor && item.place !== "signature"
+                        ? "Choose a signer under Placing for first. Anyone, not tracked has only signature boxes."
+                        : undefined
+                    )
+                  )}
+                  {paletteContentTools.length > 0 ? (
+                    <div className="pdf-template-designer__palette-head">Form content</div>
+                  ) : null}
+                  {paletteContentTools.map((item) => renderPaletteTool(item))}
                   {visibleToolRailItems.length === 0 ? (
                     <div className="pdf-template-designer__status">
                       No palette tools are enabled in widget settings.
                     </div>
                   ) : null}
-                  {hasTokenCatalog ? (
+                  {paletteQuery && !paletteHasMatches ? (
+                    <div className="pdf-template-designer__status pdf-template-designer__palette-nomatch">
+                      No tools match your search.
+                    </div>
+                  ) : null}
+                  {showClientDataGroup ? (
                     <div className="pdf-template-designer__token-palette">
                       <div className="pdf-template-designer__token-palette-head">
                         Client data
@@ -6866,7 +8435,7 @@ export default function PdfDesignerCore(
                           auto-filled
                         </span>
                       </div>
-                      {tokenToolItems.map((item) => {
+                      {paletteTokenTools.map((item) => {
                         const entry = tokenCatalog.find(
                           (candidate) =>
                             `${TOKEN_TOOL_ID_PREFIX}${candidate.key}` === item.id
@@ -6897,6 +8466,7 @@ export default function PdfDesignerCore(
                           </button>
                         );
                       })}
+                      {paletteClientDataText ? renderPaletteTool(paletteClientDataText) : null}
                       <div className="pdf-template-designer__token-palette-more">
                         <button
                           type="button"
@@ -6954,6 +8524,11 @@ export default function PdfDesignerCore(
 
         <section className="pdf-template-designer__canvas">
           <div className="pdf-template-designer__toolbar pdf-template-designer__toolbar--strip">
+            {designPreviewSegment ? (
+              <div className="pdf-template-designer__action-group pdf-template-designer__mode-group">
+                {designPreviewSegment}
+              </div>
+            ) : null}
             <div className="pdf-template-designer__action-group">
               <span className="pdf-template-designer__action-label">
                 Template
@@ -7202,12 +8777,9 @@ export default function PdfDesignerCore(
               </label>
             </div>
           </div>
-          {selectedPlacementTool ? (
-            <div className="pdf-template-designer__status">
-              Placing <strong>{selectedPlacementTool.tooltip}</strong>. Click
-              the page to place.
-            </div>
-          ) : showShortcutHints ? (
+          {/* 0.10.1: the placing row below says what is being placed and for whom (it follows Placing for); a second,
+              generic "Placing ..." line here said it again, sometimes for the wrong signer. */}
+          {!selectedPlacementTool && showShortcutHints ? (
             <div className="pdf-template-designer__status">
               Shortcuts: <code>Cmd/Ctrl+Z</code> undo,{" "}
               <code>Cmd/Ctrl+Shift+Z</code> redo, <code>Cmd/Ctrl+D</code>{" "}
@@ -7215,7 +8787,131 @@ export default function PdfDesignerCore(
             </div>
           ) : null}
 
-          <div className="pdf-template-designer__viewer" ref={viewerRef}>
+          <div className="pdf-template-designer__placing-row">
+            <div className="pdf-template-designer__placing-status">
+              {selectedPlacementTool ? (
+                <Fragment>
+                  Placing{" "}
+                  <b className={`pdf-template-designer__signer-text ${placingKindClass}`}>
+                    {selectedPlacementTool.place || TOOL_GROUP_FILLS.includes(selectedPlacementTool.id)
+                      ? `${signerTitle(placingFor)} ${selectedPlacementTool.label.toLowerCase()}`
+                      : selectedPlacementTool.label}
+                  </b>
+                  . Click the page to place it. Esc stops placing.
+                </Fragment>
+              ) : (
+                "Pick a tool, then click the page. Hold Shift and click to select several places."
+              )}
+              {allSelectedIds.length <= 1 && freeSignatureIds.length > 0 && formSigners.length > 0 ? (
+                <span className="pdf-template-designer__placing-note">
+                  {freeSignatureIds.length} signature {freeSignatureIds.length === 1 ? "box is" : "boxes are"} not
+                  tracked.{" "}
+                  <button
+                    className="pdf-template-designer__button pdf-template-designer__button--compact"
+                    type="button"
+                    title="Select every untracked signature box on all pages, then move them to a signer"
+                    onClick={() => {
+                      setSelectedFieldId(freeSignatureIds[0]);
+                      setExtraSelectedIds(freeSignatureIds.slice(1));
+                    }}
+                  >
+                    Select {freeSignatureIds.length === 1 ? "it" : "all of them"}
+                  </button>
+                </span>
+              ) : null}
+            </div>
+            {/* 0.10.4: Check form closes the hint line on the right, so the toolbar above stays one line. */}
+            <button
+              className="pdf-template-designer__button pdf-template-designer__button--compact pdf-template-designer__check-form"
+              type="button"
+              title="Look for things to fix before publishing"
+              onClick={runCheckForm}
+            >
+              Check form
+            </button>
+          </div>
+          {allSelectedIds.length > 1 ? (
+            <div className="pdf-template-designer__select-bar">
+              <span>
+                <b>{allSelectedIds.length}</b> selected
+              </span>
+              <span>Move to</span>
+              <select
+                className="pdf-template-designer__select"
+                value="__none__"
+                aria-label="Move the selected places to a signer"
+                onChange={(event) => {
+                  if (event.target.value !== "__none__") {
+                    assignFieldsToSigner(allSelectedIds, event.target.value);
+                  }
+                }}
+              >
+                <option value="__none__">Choose a signer…</option>
+                {formSigners.map((signer) => (
+                  <option key={signer.key} value={signer.key}>
+                    {signer.title}
+                  </option>
+                ))}
+                <option value="">{ANYONE_LABEL}</option>
+              </select>
+              <button
+                className="pdf-template-designer__button pdf-template-designer__button--compact"
+                type="button"
+                onClick={() => setExtraSelectedIds([])}
+              >
+                Clear
+              </button>
+            </div>
+          ) : null}
+          {checkIssues ? (
+            <div
+              className={`pdf-template-designer__check${
+                checkIssues.length === 0 ? " pdf-template-designer__check--ok" : ""
+              }`}
+              role="status"
+            >
+              <div className="pdf-template-designer__check-head">
+                <b>
+                  {checkIssues.length === 0
+                    ? "Nothing to fix. The form is ready to publish."
+                    : `${checkIssues.length} ${checkIssues.length === 1 ? "thing" : "things"} to look at`}
+                </b>
+                <button
+                  className="pdf-template-designer__button pdf-template-designer__button--compact"
+                  type="button"
+                  onClick={() => setCheckIssues(null)}
+                >
+                  Close
+                </button>
+              </div>
+              {checkIssues.map((issue, index) => (
+                <div key={`issue_${index}`} className="pdf-template-designer__check-item">
+                  <span>{issue.text}</span>
+                  {issue.fieldId ? (
+                    <button
+                      className="pdf-template-designer__button pdf-template-designer__button--compact"
+                      type="button"
+                      onClick={() => {
+                        const target = fieldsRef.current.find((field) => field.id === issue.fieldId);
+                        if (target) {
+                          setPageIndex(target.page);
+                          setSelectedFieldId(target.id);
+                          setExtraSelectedIds([]);
+                        }
+                      }}
+                    >
+                      Show
+                    </button>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          ) : null}
+          <div
+            className="pdf-template-designer__viewer pdf-template-designer__viewer--designer"
+            ref={viewerRef}
+            onDragOver={handleOverlayDragOver}
+          >
             {!basePdfId ? (
               <div className="pdf-template-designer__status">
                 No base PDF linked.
@@ -7290,7 +8986,11 @@ export default function PdfDesignerCore(
                       key={field.id}
                       className={`pdf-template-designer__field pdf-template-designer__field--${
                         field.type
-                      }${selectedFieldId === field.id ? " is-selected" : ""}${
+                      }${
+                        selectedFieldId === field.id || extraSelectedIds.includes(field.id) ? " is-selected" : ""
+                      }${fieldSignerClass(field)}${
+                        parsePlaceKey(field.key)?.part === "initials" ? " is-initials" : ""
+                      }${shapeClass(field)}${
                         hasTokenCatalog &&
                         field.type === "multiVariableText" &&
                         contentHasTokens(field.variablesSampleData)
@@ -7302,7 +9002,9 @@ export default function PdfDesignerCore(
                         top: field.y * renderScale,
                         width: field.w * renderScale,
                         height: field.h * renderScale,
-                        backgroundColor: field.transparentBackground
+                        backgroundColor: fieldSignerClass(field) || fieldShapeOf(field)
+                          ? undefined
+                          : field.transparentBackground
                           ? "rgba(255, 255, 255, 0.18)"
                           : normalizeBackgroundColor(
                               field.backgroundColor,
@@ -7319,7 +9021,11 @@ export default function PdfDesignerCore(
                     >
                       <div className="pdf-template-designer__field-content">
                         <div className="pdf-template-designer__field-label">
-                          {field.type === "multiVariableText"
+                          {fieldShapeOf(field)
+                            ? ""
+                            : parsePlaceKey(field.key) || field.type === "signature"
+                            ? designerPlaceCaption(field)
+                            : field.type === "multiVariableText"
                             ? hasTokenCatalog &&
                               contentHasTokens(field.variablesSampleData)
                               ? parseTokenContentSegments(
@@ -7365,7 +9071,7 @@ export default function PdfDesignerCore(
             {showFieldsSection ? (
               <div>
                 <div className="pdf-template-designer__section-title">
-                  Field list
+                  On this form
                 </div>
                 <div className="pdf-template-designer__field-list">
                   {fields.length === 0 ? (
@@ -7377,14 +9083,26 @@ export default function PdfDesignerCore(
                       <button
                         key={field.id}
                         className={`pdf-template-designer__field-pill${
-                          selectedFieldId === field.id ? " is-selected" : ""
+                          selectedFieldId === field.id || extraSelectedIds.includes(field.id) ? " is-selected" : ""
                         }${
                           fieldListDropTargetId === field.id
                             ? " is-drop-target"
                             : ""
                         }`}
                         type="button"
-                        onClick={() => setSelectedFieldId(field.id)}
+                        onClick={(event) => {
+                          if (event.shiftKey) {
+                            setExtraSelectedIds((current) =>
+                              current.includes(field.id) ? current.filter((id) => id !== field.id) : [...current, field.id]
+                            );
+                            return;
+                          }
+                          setExtraSelectedIds([]);
+                          setSelectedFieldId(field.id);
+                          if (field.page !== pageIndex) {
+                            setPageIndex(field.page);
+                          }
+                        }}
                         draggable
                         onDragStart={(event) => {
                           event.dataTransfer.effectAllowed = "move";
@@ -7414,15 +9132,24 @@ export default function PdfDesignerCore(
                       >
                         <span className="pdf-template-designer__field-pill-main">
                           <span className="pdf-template-designer__field-pill-label">
-                            {field.label || field.key}
+                            {describeField(field).chip ? (
+                              <span
+                                className={`pdf-template-designer__signer-chip is-signer-${
+                                  signerKindOfKey(describeField(field).signerKey) || "anyone"
+                                }`}
+                              >
+                                {describeField(field).chip}
+                              </span>
+                            ) : null}
+                            {describeField(field).main}
                           </span>
                           <span className="pdf-template-designer__field-pill-key">
-                            {field.key}
+                            {describeField(field).sub}
                           </span>
                         </span>
                         <span className="pdf-template-designer__field-pill-badges">
                           <span className="pdf-template-designer__field-badge">
-                            {field.type}
+                            {describeField(field).badge}
                           </span>
                           <span className="pdf-template-designer__field-badge">
                             P{field.page + 1}
@@ -7453,7 +9180,7 @@ export default function PdfDesignerCore(
                     ≡
                   </button>
                   <div className="pdf-template-designer__inspector-title">
-                    Edit Field
+                    {selectedFieldIsSignerPlace ? "Selected place" : "Selected field"}
                   </div>
                   <button
                     type="button"
@@ -7468,7 +9195,44 @@ export default function PdfDesignerCore(
                 {selectedField ? (
                   hasVisibleFieldPropertyControls ? (
                     <div className="pdf-template-designer__inspector-body">
-                      {showPropertyType || showPropertyKey ? (
+                      {selectedFieldIsSignerPlace ? (
+                        <div className="pdf-template-designer__inspector-grid-two">
+                          <div>
+                            <div className="pdf-template-designer__label">Signer</div>
+                            <select
+                              className="pdf-template-designer__select"
+                              value={selectedPlace ? selectedPlace.signerKey : ""}
+                              onChange={(event) => assignFieldsToSigner([selectedField.id], event.target.value)}
+                            >
+                              {selectedPlace && !formSigners.some((signer) => signer.key === selectedPlace.signerKey) ? (
+                                <option value={selectedPlace.signerKey}>{signerTitle(selectedPlace.signerKey)}</option>
+                              ) : null}
+                              {formSigners.map((signer) => (
+                                <option key={signer.key} value={signer.key}>
+                                  {signer.title}
+                                </option>
+                              ))}
+                              <option value="">{ANYONE_LABEL}</option>
+                            </select>
+                          </div>
+                          <div>
+                            <div className="pdf-template-designer__label">Kind</div>
+                            <select
+                              className="pdf-template-designer__select"
+                              value={selectedPlace ? selectedPlace.part : "signature"}
+                              disabled={!selectedPlace}
+                              title={selectedPlace ? undefined : "A box that is not tracked is always a signature"}
+                              onChange={(event) => changeSelectedPlacePart(event.target.value)}
+                            >
+                              <option value="signature">Signature</option>
+                              <option value="initials">Initials</option>
+                              <option value="date">Date signed</option>
+                              <option value="name">Printed name</option>
+                              <option value="title">Title</option>
+                            </select>
+                          </div>
+                        </div>
+                      ) : showPropertyType || showPropertyKey ? (
                         <div className="pdf-template-designer__inspector-grid-two">
                           {showPropertyType ? (
                             <div>
@@ -7512,7 +9276,7 @@ export default function PdfDesignerCore(
                                   updateField(selectedField.id, nextChanges);
                                 }}
                               >
-                                <option value="text">Text</option>
+                                <option value="text">Text field</option>
                                 <option value="multiVariableText">
                                   {hasTokenCatalog
                                     ? "Text with client data"
@@ -7521,8 +9285,8 @@ export default function PdfDesignerCore(
                                 <option value="checkbox">Checkbox</option>
                                 <option value="date">Date</option>
                                 <option value="signature">Signature</option>
-                                <option value="select">Select</option>
-                                <option value="radio">Radio</option>
+                                <option value="select">Dropdown</option>
+                                <option value="radio">Radio buttons</option>
                                 <option value="image">Image</option>
                               </select>
                             </div>
@@ -7530,7 +9294,7 @@ export default function PdfDesignerCore(
                           {showPropertyKey ? (
                             <div>
                               <div className="pdf-template-designer__label">
-                                Key
+                                {keyInputState.mode === "dropdown" ? "Client detail" : "Key"}
                               </div>
                               {keyInputState.mode === "dropdown" ? (
                                 <select
@@ -7640,11 +9404,41 @@ export default function PdfDesignerCore(
                         </div>
                       ) : null}
 
+                      {selectedFieldIsSignerPlace ? (
+                        <div className="pdf-template-designer__status">
+                          {selectedPlace
+                            ? selectedPlace.part === "date" || selectedPlace.part === "name" || selectedPlace.part === "title"
+                              ? `Fills itself when ${signerTitle(selectedPlace.signerKey)} signs.`
+                              : selectedPlace.part === "initials"
+                              ? `${signerTitle(selectedPlace.signerKey)} adds initials here in their step.`
+                              : `Always filled in when ${signerTitle(selectedPlace.signerKey)} signs. Whether ${signerTitle(selectedPlace.signerKey)} must sign is set on the signer.`
+                            : "Not tracked: whoever has the document open signs here while drafting. No rights, no order."}
+                        </div>
+                      ) : FILL_FIELD_TYPES.includes(selectedField.type) && formSigners.length > 0 ? (
+                        <div>
+                          <div className="pdf-template-designer__label">Filled in by</div>
+                          <select
+                            className="pdf-template-designer__select"
+                            value={selectedField.owner}
+                            onChange={(event) => updateField(selectedField.id, { owner: event.target.value })}
+                          >
+                            <option value="">Anyone, while drafting</option>
+                            {selectedField.owner && !formSigners.some((signer) => signer.key === selectedField.owner) ? (
+                              <option value={selectedField.owner}>{signerTitle(selectedField.owner)}</option>
+                            ) : null}
+                            {formSigners.map((signer) => (
+                              <option key={signer.key} value={signer.key}>
+                                {signer.title}, during their turn
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      ) : null}
                       {showPropertyShowLabel ||
                       showPropertyRequired ||
                       selectedFieldSupportsTransparentBackground ? (
                         <div className="pdf-template-designer__inspector-checks">
-                          {showPropertyShowLabel ? (
+                          {showPropertyShowLabel && !selectedPlace ? (
                             <label className="pdf-template-designer__toggle">
                               <input
                                 type="checkbox"
@@ -7658,7 +9452,7 @@ export default function PdfDesignerCore(
                               Show label
                             </label>
                           ) : null}
-                          {showPropertyRequired ? (
+                          {showPropertyRequired && (!selectedPlace || selectedPlace.part === "initials") ? (
                             <label className="pdf-template-designer__toggle">
                               <input
                                 type="checkbox"
@@ -7669,7 +9463,7 @@ export default function PdfDesignerCore(
                                   })
                                 }
                               />
-                              Required
+                              {selectedPlace ? "Required (cannot be skipped)" : "Required"}
                             </label>
                           ) : null}
                           {selectedFieldSupportsTransparentBackground ? (
@@ -7693,7 +9487,7 @@ export default function PdfDesignerCore(
                         <div className="pdf-template-designer__inspector-section">
                           <div>
                             <div className="pdf-template-designer__label">
-                              Label
+                              {selectedFieldIsSignerPlace || selectedField.owner ? "Shown to the signer as" : "Label"}
                             </div>
                             <input
                               className="pdf-template-designer__input"

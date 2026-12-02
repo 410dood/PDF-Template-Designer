@@ -606,6 +606,35 @@
             </property>
         </propertyGroup>
 
+        <propertyGroup caption="Signing Turn">
+            <property key="turnFor" type="enumeration" defaultValue="none" required="true">
+                <caption>Guided signing turn</caption>
+                <description>Viewer mode: when set, and the document waits for a signer of this kind whose step is open, the widget walks that signer through their places (draw once, tap each place, Finish). The signers and their state come from the "__lines" member of the token context JSON.</description>
+                <enumerationValues>
+                    <enumerationValue key="none">Off</enumerationValue>
+                    <enumerationValue key="client">The client</enumerationValue>
+                </enumerationValues>
+            </property>
+            <property key="turnStart" type="enumeration" defaultValue="auto" required="true">
+                <caption>Turn starts</caption>
+                <description>By itself: the guided turn starts as soon as the document waits for that signer (client signing mode, portal). On a trigger: the turn starts when the user clicks an element on the page with the class "pdf-turn-start" (a staff button such as "Sign here with the client"); the click is only taken over when the signer has initials or fields of their own on the form.</description>
+                <enumerationValues>
+                    <enumerationValue key="auto">By itself</enumerationValue>
+                    <enumerationValue key="trigger">On a trigger (class pdf-turn-start)</enumerationValue>
+                </enumerationValues>
+            </property>
+            <property key="onTurnFinish" type="action" required="false">
+                <caption>On turn finish</caption>
+                <description>Executed when the signer taps Finish. The microflow gets what the signer did as text parameters and does the signing.</description>
+                <actionVariables>
+                    <actionVariable key="signature" type="String" caption="Signature image (PNG data URL)" />
+                    <actionVariable key="initials" type="String" caption="Initials image (PNG data URL, may be empty)" />
+                    <actionVariable key="places" type="String" caption="Places done (JSON: place id to time)" />
+                    <actionVariable key="answers" type="String" caption="Fields the signer filled in (JSON: key to value)" />
+                </actionVariables>
+            </property>
+        </propertyGroup>
+
         <propertyGroup caption="General">
             <systemProperty key="Editability" />
         </propertyGroup>
