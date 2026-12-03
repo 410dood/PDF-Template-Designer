@@ -2275,3 +2275,30 @@
 .pdf-template-designer__placing-for .pdf-template-designer__select {
   min-height: 34px;
 }
+
+/* 0.10.6: a tool's tooltip opens under the tool, inside the panel. It used to open to the right of the panel,
+   where the panel's own clipping (overflow-x: hidden) hid all but a sliver. Not laid out until shown, so it
+   adds nothing to the panel's scroll height. */
+.pdf-template-designer__sidebar .pdf-template-designer__palette-tool::after {
+  display: none;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  transform: none;
+  white-space: normal;
+  line-height: 1.3;
+  text-align: left;
+  font-weight: 400;
+  z-index: 20;
+}
+
+.pdf-template-designer__sidebar .pdf-template-designer__palette-tool:hover::after,
+.pdf-template-designer__sidebar .pdf-template-designer__palette-tool:focus-visible::after {
+  display: block;
+  opacity: 1;
+}
+
+.pdf-template-designer__sidebar .pdf-template-designer__palette-tool:not([data-tooltip])::after,
+.pdf-template-designer__sidebar .pdf-template-designer__palette-tool[data-tooltip=""]::after {
+  display: none;
+}

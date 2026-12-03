@@ -1,5 +1,9 @@
 # Release Notes
 
+## 0.10.6 - 2026-12-03
+
+- FIX (designer): a tool's tooltip opens under the tool, inside the toolbox. It opened to the right of the panel, where the panel's clipping hid it (only a dark sliver showed). No XML change.
+
 ## 0.10.5 - 2026-12-03
 
 - CHANGE (designer): the toolbox panel matches Form Studio's (FormStudioBuilder 0.18.2): 240 px wide (was 190, "Anyone, not tracked" was cut off), light card with 12 px corners and padding, the same font. No XML change.
