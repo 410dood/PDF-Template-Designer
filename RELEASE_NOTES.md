@@ -1,5 +1,9 @@
 # Release Notes
 
+## 0.10.5 - 2026-12-03
+
+- CHANGE (designer): the toolbox panel matches Form Studio's (FormStudioBuilder 0.18.2): 240 px wide (was 190, "Anyone, not tracked" was cut off), light card with 12 px corners and padding, the same font. No XML change.
+
 ## 0.10.4 - 2026-12-01
 
 - CHANGE (designer): Check form moved from the toolbar to the right end of the hint line under it, so the toolbar (Design | Preview, Template, View, Edit) stays on one line when the side panels are open. Two lines above the page: toolbar, hint + Check form.

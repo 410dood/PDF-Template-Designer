@@ -26,13 +26,13 @@
 
 .pdf-template-designer__layout {
   display: grid;
-  grid-template-columns: 190px minmax(0, 1fr) 320px;
+  grid-template-columns: 240px minmax(0, 1fr) 320px;
   gap: 10px;
   min-height: 620px;
 }
 
 .pdf-template-designer__layout--no-properties {
-  grid-template-columns: 190px minmax(0, 1fr);
+  grid-template-columns: 240px minmax(0, 1fr);
 }
 
 .pdf-template-designer__layout--no-sidebar {
@@ -59,11 +59,13 @@
 
 .pdf-template-designer__sidebar {
   align-items: stretch;
-  background: #d8dbdf;
-  border-color: #bcc2ca;
-  border-radius: 6px;
-  padding: 6px;
-  gap: 6px;
+  /* 0.10.5: the same panel as Form Studio's toolbox (240px, light card, same font) */
+  background: #f7f8fa;
+  border-color: #d9dbe0;
+  border-radius: 12px;
+  padding: 12px;
+  gap: 8px;
+  font-family: "Inter", "Segoe UI", sans-serif;
   overflow-y: auto;
   overflow-x: hidden;
 }
@@ -2261,4 +2263,15 @@
 .pdf-template-designer__toolbar--strip .pdf-template-designer__select {
   width: 86px;
   min-width: 0;
+}
+
+/* 0.10.5: toolbox controls take the panel's font, like Form Studio's */
+.pdf-template-designer__sidebar input,
+.pdf-template-designer__sidebar select,
+.pdf-template-designer__sidebar button {
+  font-family: inherit;
+}
+
+.pdf-template-designer__placing-for .pdf-template-designer__select {
+  min-height: 34px;
 }
