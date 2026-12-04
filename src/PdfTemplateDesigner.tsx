@@ -5130,7 +5130,7 @@ export default function PdfDesignerCore(
       const shape = fieldShapeOf(field);
       if (shape) {
         const shapeName = shape === "line" ? "Line" : shape === "box" ? "Rectangle" : "Circle";
-        return { signerKey: "", chip: "", main: shapeName, sub: "Form content", badge: "shape" };
+        return { signerKey: "", chip: "", main: shapeName, sub: "Template content", badge: "shape" };
       }
       const optionLabel = keyOptionLabelByValue[field.key];
       if (field.type === "multiVariableText") {
@@ -5139,7 +5139,7 @@ export default function PdfDesignerCore(
           signerKey: "",
           chip: "",
           main: text ? (text.length > 32 ? `${text.slice(0, 32)}…` : text) : "Text",
-          sub: contentHasTokens(text) ? "Client data · fills itself" : "Form content",
+          sub: contentHasTokens(text) ? "Client data · fills itself" : "Template content",
           badge: "text"
         };
       }
@@ -5275,7 +5275,7 @@ export default function PdfDesignerCore(
     `${item.label} ${item.aliases || ""} ${item.tooltip} ${groupLabel}`.toLowerCase().includes(paletteQuery);
   const paletteFillTools = allFillTools.filter((item) => toolMatches(item, "Fills in"));
   const paletteSignTools = allSignTools.filter((item) => toolMatches(item, "Signs"));
-  const paletteContentTools = allContentTools.filter((item) => toolMatches(item, "Form content"));
+  const paletteContentTools = allContentTools.filter((item) => toolMatches(item, "Template content"));
   const paletteTokenTools = tokenToolItems.filter((item) => toolMatches(item, "Client data auto-filled"));
   const paletteClientDataText = clientDataTextTool && toolMatches(clientDataTextTool, "Client data") ? clientDataTextTool : undefined;
   const showClientDataGroup =
@@ -8389,7 +8389,7 @@ export default function PdfDesignerCore(
                       <div className="pdf-template-designer__placing-count">
                         {placingFor
                           ? describeSignerPlaces(placingFor, fields) ||
-                            "Nothing on the form yet. Prints on the Signatures page."
+                            "Nothing on the template yet. Prints on the Signatures page."
                           : freeSignatureIds.length > 0
                           ? `${freeSignatureIds.length} signature ${
                               freeSignatureIds.length === 1 ? "box" : "boxes"
@@ -8414,7 +8414,7 @@ export default function PdfDesignerCore(
                     )
                   )}
                   {paletteContentTools.length > 0 ? (
-                    <div className="pdf-template-designer__palette-head">Form content</div>
+                    <div className="pdf-template-designer__palette-head">Template content</div>
                   ) : null}
                   {paletteContentTools.map((item) => renderPaletteTool(item))}
                   {visibleToolRailItems.length === 0 ? (
@@ -8581,7 +8581,7 @@ export default function PdfDesignerCore(
                         className="pdf-template-designer__more-item"
                         type="button"
                         role="menuitem"
-                        title="Download this template's field layout as a JSON file, for backup or to copy it to another form"
+                        title="Download this template's field layout as a JSON file, for backup or to copy it to another template"
                         onClick={() => {
                           setMoreMenuOpen(false);
                           handleExportTemplateClick();
@@ -8827,7 +8827,7 @@ export default function PdfDesignerCore(
               title="Look for things to fix before publishing"
               onClick={runCheckForm}
             >
-              Check form
+              Check template
             </button>
           </div>
           {allSelectedIds.length > 1 ? (
@@ -8873,7 +8873,7 @@ export default function PdfDesignerCore(
               <div className="pdf-template-designer__check-head">
                 <b>
                   {checkIssues.length === 0
-                    ? "Nothing to fix. The form is ready to publish."
+                    ? "Nothing to fix. The template is ready to publish."
                     : `${checkIssues.length} ${checkIssues.length === 1 ? "thing" : "things"} to look at`}
                 </b>
                 <button
@@ -9071,7 +9071,7 @@ export default function PdfDesignerCore(
             {showFieldsSection ? (
               <div>
                 <div className="pdf-template-designer__section-title">
-                  On this form
+                  On this template
                 </div>
                 <div className="pdf-template-designer__field-list">
                   {fields.length === 0 ? (

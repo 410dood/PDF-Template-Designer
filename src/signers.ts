@@ -233,8 +233,8 @@ export function checkForm(fields: CheckField[], signers: SignerRef[]): CheckIssu
       });
       issues.push({
         text: other
-          ? `${signer.title} has places on the form but no signature. The signature will print on the Signatures page at the end.`
-          : `${signer.title} has no place on the form. The signature will print on the Signatures page at the end.`
+          ? `${signer.title} has places on the template but no signature. The signature will print on the Signatures page at the end.`
+          : `${signer.title} has no place on the template. The signature will print on the Signatures page at the end.`
       });
     }
   }
@@ -242,9 +242,9 @@ export function checkForm(fields: CheckField[], signers: SignerRef[]): CheckIssu
     const place = parsePlaceKey(field.key);
     const page = `page ${field.page + 1}`;
     if (place && !known.has(place.signerKey)) {
-      issues.push({ fieldId: field.id, text: `A ${PART_LABEL_LOWER[place.part]} on ${page} belongs to a signer this form no longer has. Give it to another signer or remove it.` });
+      issues.push({ fieldId: field.id, text: `A ${PART_LABEL_LOWER[place.part]} on ${page} belongs to a signer this template no longer has. Give it to another signer or remove it.` });
     } else if (!place && field.owner && !known.has(field.owner)) {
-      issues.push({ fieldId: field.id, text: `A field on ${page} is filled in by a signer this form no longer has.` });
+      issues.push({ fieldId: field.id, text: `A field on ${page} is filled in by a signer this template no longer has.` });
     } else if (!place && field.type === "signature") {
       free += 1;
     }

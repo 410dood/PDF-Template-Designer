@@ -1,5 +1,9 @@
 # Release Notes
 
+## 0.10.7 - 2026-12-03
+
+- CHANGE (designer wording, with FormStudioBuilder 0.20.0): what the designer builds is a "template". Check template (was Check form), "Nothing to fix. The template is ready to publish.", the field list heading "On this template", the toolbox group and the field list's sub line "Template content" (was Form content), "Nothing on the template yet. Prints on the Signatures page.", the signer Check messages ("has no place on the template", "a signer this template no longer has"), and the field-layout download tooltip ("to copy it to another template"). Text about filling in keeps "form": the Preview button ("Fill in the form as staff or a client would"), "Shown on the form exactly as the client's record has it" and the signature pad notice. No XML change.
+
 ## 0.10.6 - 2026-12-03
 
 - FIX (designer): a tool's tooltip opens under the tool, inside the toolbox. It opened to the right of the panel, where the panel's clipping hid it (only a dark sliver showed). No XML change.
