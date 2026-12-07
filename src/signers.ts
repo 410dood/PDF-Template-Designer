@@ -42,6 +42,8 @@ export interface LineState {
   status: string;
   /** true when the line may be signed now (its step is open) */
   turn: boolean;
+  /** what the signer agrees to, shown when they sign ("" = none) */
+  statement?: string;
   /** place id -> when it was done, e.g. {"initials.3": "10:42 AM", "signature": "10:43 AM"} */
   places?: Record<string, string>;
 }
@@ -169,7 +171,14 @@ export function parseLineStates(raw: unknown): LineState[] {
     }
     const record = item as Record<string, unknown>;
     const key = typeof record.key === "string" ? record.key : "";
-    const kind = signerKindOfKey(key);
+    // 0.11.0: a signer of the document type whose signature prints at the end ("sigline.page.1") has no box on the
+    // PDF; its kind comes with the state
+    const statedKind = typeof record.kind === "string" ? record.kind.trim().toLowerCase() : "";
+    const kind =
+      signerKindOfKey(key) ||
+      (/^sigline\.page\.\d+$/.test(key) && (statedKind === "client" || statedKind === "staff" || statedKind === "other")
+        ? (statedKind as SignerKind)
+        : null);
     if (!kind) {
       continue;
     }
@@ -187,7 +196,8 @@ export function parseLineStates(raw: unknown): LineState[] {
       step: Number(record.step) || 1,
       status: typeof record.status === "string" ? record.status : "open",
       turn: record.turn === true || record.turn === "true",
-      places
+      places,
+      statement: typeof record.statement === "string" ? record.statement.trim() : ""
     });
   }
   return lines;
@@ -222,19 +232,22 @@ export function checkForm(fields: CheckField[], signers: SignerRef[]): CheckIssu
   const known = new Set(signers.map((signer) => signer.key));
   let free = 0;
   for (const signer of signers) {
-    const hasSignature = fields.some((field) => {
+    // 0.12.0: initials boxes alone are enough (decision of 12/7); a date, printed name or title fills itself
+    const hasBox = fields.some((field) => {
       const place = parsePlaceKey(field.key);
-      return place !== null && place.signerKey === signer.key && place.part === "signature";
+      return (
+        place !== null && place.signerKey === signer.key && (place.part === "signature" || place.part === "initials")
+      );
     });
-    if (!hasSignature) {
+    if (!hasBox) {
       const other = fields.some((field) => {
         const place = parsePlaceKey(field.key);
         return (place !== null && place.signerKey === signer.key) || field.owner === signer.key;
       });
       issues.push({
         text: other
-          ? `${signer.title} has places on the template but no signature. The signature will print on the Signatures page at the end.`
-          : `${signer.title} has no place on the template. The signature will print on the Signatures page at the end.`
+          ? `${signer.title} has places on the template but no signature or initials box. Every signer needs one before the template can be published.`
+          : `${signer.title} has no signature or initials box on the template. Every signer needs one before the template can be published.`
       });
     }
   }
@@ -261,4 +274,81 @@ export function checkForm(fields: CheckField[], signers: SignerRef[]): CheckIssu
     });
   }
   return issues;
+}
+
+/* ---- 0.11.0: one drawing for a sitting, shared with the Form Studio widget ----
+   A client who has drawn their signature in a guided turn signs the next documents of the same hand-over by tapping.
+   Kept in this page only (never stored), for the same client and for a short while; a signing page forgets it when a
+   hand-over starts or ends (window.olariForgetSignature). Both widgets read and write the same place on window, so a
+   flexible layout document and a fixed layout document of one hand-over use one drawing. */
+const TURN_INK_STORE = "__olariTurnInk";
+const TURN_INK_MS = 20 * 60 * 1000;
+export interface TurnInk {
+  who: string;
+  signature: string;
+  initials: string;
+  at: number;
+}
+export function turnInkOwner(tokens: Record<string, unknown>, line: LineState | null): string {
+  if (!line || line.kind !== "client") {
+    return "";
+  }
+  const id = String(tokens["client.record_id"] || tokens["client.chart_id"] || tokens["client.full_name"] || "").trim();
+  return id ? `client|${id}` : "";
+}
+export function recallTurnInk(who: string): TurnInk | null {
+  if (!who || typeof window === "undefined") {
+    return null;
+  }
+  const kept = (window as unknown as Record<string, TurnInk | null | undefined>)[TURN_INK_STORE];
+  if (!kept || kept.who !== who || !kept.signature) {
+    return null;
+  }
+  if (Date.now() - kept.at > TURN_INK_MS) {
+    (window as unknown as Record<string, unknown>)[TURN_INK_STORE] = null;
+    return null;
+  }
+  return kept;
+}
+export function rememberTurnInk(who: string, signature: string, initials: string): void {
+  if (!who || !signature || typeof window === "undefined") {
+    return;
+  }
+  const before = recallTurnInk(who);
+  (window as unknown as Record<string, unknown>)[TURN_INK_STORE] = {
+    who,
+    signature,
+    initials: initials || (before ? before.initials : ""),
+    at: Date.now()
+  };
+}
+/* a page button with class fs-turn-autostart (client signing: Continue) tells the turn the signer is done reading */
+const TURN_AUTO_START_MS = 30 * 1000;
+let lastTurnAutoStartAt = 0;
+if (typeof document !== "undefined") {
+  document.addEventListener(
+    "click",
+    (event) => {
+      const target = event.target as HTMLElement | null;
+      if (target && target.closest && target.closest(".fs-turn-autostart")) {
+        lastTurnAutoStartAt = Date.now();
+      }
+    },
+    true
+  );
+  const hold = window as unknown as { olariForgetSignature?: () => void } & Record<string, unknown>;
+  const earlier = hold.olariForgetSignature;
+  hold.olariForgetSignature = () => {
+    hold[TURN_INK_STORE] = null;
+    if (earlier) {
+      try {
+        earlier();
+      } catch (_error) {
+        // the other widget's own memory is its own business
+      }
+    }
+  };
+}
+export function turnAutoStartAsked(): boolean {
+  return Date.now() - lastTurnAutoStartAt < TURN_AUTO_START_MS;
 }

@@ -38,8 +38,12 @@ import {
   parseLineStates,
   parsePlaceKey,
   placeIdOf,
+  recallTurnInk,
+  rememberTurnInk,
   signerKindOfKey,
-  signersFromKeyOptions
+  signersFromKeyOptions,
+  turnAutoStartAsked,
+  turnInkOwner
 } from "./signers";
 
 interface PdfDesignerCoreDataSourceItem {
@@ -3819,15 +3823,21 @@ export default function PdfDesignerCore(
     },
     [signingPastDrafting, signingAnyTurn, lineByKey]
   );
-  /* "ready": the "Ready to sign?" bar of a turn that starts by itself (0.10.0, as Form Studio); "draw" first when staff
-     started it with "Sign here with the client". */
-  const [turnPhase, setTurnPhase] = useState<"ready" | "draw" | "walk" | "sending">(
-    turnStartMode === "trigger" ? "draw" : "ready"
-  );
+  /* 0.11.0 (as Form Studio 0.21.0): a turn that starts by itself (client signing, portal) begins in the document. No
+     "Ready to sign?" bar and no "Start signing": the places are live at once; a tap on one asks for the drawing when
+     there is none yet and fills that place. "draw" first when staff started it with "Sign here with the client". */
+  const turnDirect = turnStartMode !== "trigger";
+  const [turnPhase, setTurnPhase] = useState<"draw" | "walk" | "sending">(turnDirect ? "walk" : "draw");
+  /* the place whose tap asked for the drawing (null = none, -1 = redraw only) */
+  const [turnPendingTap, setTurnPendingTap] = useState<number | null>(null);
+  /* the signer asked to draw again instead of using the drawing of this sitting */
+  const [turnRedraw, setTurnRedraw] = useState(false);
   const turnWalking = turnPhase === "walk" || turnPhase === "sending";
   const [turnSignature, setTurnSignature] = useState("");
   const [turnInitials, setTurnInitials] = useState("");
   const [turnTypedName, setTurnTypedName] = useState("");
+  // "Draw a new signature" opens empty pads; Cancel puts the drawing back
+  const turnPadBackup = useRef<{ signature: string; initials: string; typedName: string } | null>(null);
   /* the drawings cut down to their ink: what the places show and what is sent */
   const [turnSignatureInk, setTurnSignatureInk] = useState("");
   const [turnInitialsInk, setTurnInitialsInk] = useState("");
@@ -3840,7 +3850,9 @@ export default function PdfDesignerCore(
   const turnLineKey = turnLine ? turnLine.key : "";
   useEffect(() => {
     // another signer, or the turn ended: start clean
-    setTurnPhase(turnStartMode === "trigger" ? "draw" : "ready");
+    setTurnPhase(turnStartMode === "trigger" ? "draw" : "walk");
+    setTurnPendingTap(null);
+    setTurnRedraw(false);
     setTurnSignature("");
     setTurnInitials("");
     setTurnTypedName("");
@@ -3851,6 +3863,26 @@ export default function PdfDesignerCore(
     setTurnAnswers({});
     setTurnIndex(0);
     setTurnMessage(null);
+    // the drawing of an earlier document of this sitting is ready at once
+    const kept = turnStartMode === "trigger" ? null : recallTurnInk(turnInkOwner(tokenContextValues, turnLine));
+    if (!kept) {
+      return undefined;
+    }
+    let alive = true;
+    setTurnSignature(kept.signature);
+    setTurnInitials(kept.initials || "");
+    void Promise.all([
+      cropInkDataUrl(kept.signature),
+      kept.initials ? cropInkDataUrl(kept.initials) : Promise.resolve("")
+    ]).then(([signatureInk, initialsInk]) => {
+      if (alive) {
+        setTurnSignatureInk(signatureInk);
+        setTurnInitialsInk(initialsInk);
+      }
+    });
+    return () => {
+      alive = false;
+    };
   }, [turnLineKey]);
 
   const templateJsonValue = useMemo(() => {
@@ -7235,15 +7267,9 @@ export default function PdfDesignerCore(
     });
   }, [fields, turnLine]);
   const turnNeedsInitials = turnStops.some((stop) => stop.kind === "initials");
-  /* "1 to fill in · 2 to initial · 1 to sign" for the Ready to sign? bar (Form Studio's wording) */
-  const turnCounts = ((): string => {
-    const fills = turnStops.filter((stop) => stop.kind === "fill").length;
-    const initials = turnStops.filter((stop) => stop.kind === "initials").length;
-    const signs = turnStops.filter((stop) => stop.kind === "signature").length;
-    return [fills ? `${fills} to fill in` : "", initials ? `${initials} to initial` : "", `${Math.max(1, signs)} to sign`]
-      .filter(Boolean)
-      .join(" · ");
-  })();
+  /* 0.12.0: a signer whose only boxes are initials (no signature box) is asked for the initials alone and sends
+     no signature drawing */
+  const turnNoSignature = turnNeedsInitials && !turnStops.some((stop) => stop.kind === "signature");
   /* how wide the widget is on screen: the measured width, else the scroll area, else the window (a phone) */
   const turnHostWidth =
     containerWidth || scrollHost?.clientWidth || (typeof window !== "undefined" ? window.innerWidth : 720);
@@ -7296,8 +7322,19 @@ export default function PdfDesignerCore(
   const finishTurn = (): void => {
     if (turnMissing.length > 0) {
       const first = turnStops.indexOf(turnMissing[0]);
+      const questionsOnly = turnMissing.every((stop) => stop.kind === "fill");
       setTurnMessage(
-        turnMissing.length === 1 ? "One place still needs you before you can finish." : `${turnMissing.length} places still need you before you can finish.`
+        turnDirect
+          ? questionsOnly
+            ? turnMissing.length === 1
+              ? "One question still needs your answer."
+              : `${turnMissing.length} questions still need your answer.`
+            : turnMissing.length === 1
+            ? "One place still needs you."
+            : `${turnMissing.length} places still need you.`
+          : turnMissing.length === 1
+          ? "One place still needs you before you can finish."
+          : `${turnMissing.length} places still need you before you can finish.`
       );
       goToTurnStop(first);
       return;
@@ -7320,8 +7357,11 @@ export default function PdfDesignerCore(
     }
     setTurnMessage(null);
     setTurnPhase("sending");
+    if (turnDirect) {
+      rememberTurnInk(turnInkOwner(tokenContextValues, turnLine), turnSignature, turnNeedsInitials ? turnInitials : "");
+    }
     action.execute({
-      signature: turnSignatureInk || turnSignature,
+      signature: turnNoSignature ? "" : turnSignatureInk || turnSignature,
       initials: turnNeedsInitials ? turnInitialsInk || turnInitials : "",
       places: JSON.stringify(places),
       answers: JSON.stringify(answers)
@@ -7329,16 +7369,50 @@ export default function PdfDesignerCore(
     // the server signs and sends new signer states; if it refuses, the turn opens again
     window.setTimeout(() => setTurnPhase((phase) => (phase === "sending" ? "walk" : phase)), 15000);
   };
+  /** the first place or question after `from` that still waits (-1 = none); `justDone` = signed a moment ago */
+  const nextOpenTurnStop = (from: number, justDone?: string): number => {
+    for (let at = from + 1; at < turnStops.length; at += 1) {
+      if (turnStops[at].field.id !== justDone && !isTurnStopDone(turnStops[at])) {
+        return at;
+      }
+    }
+    return -1;
+  };
   const startTurnWalk = (): void => {
     if (turnStops.length === 0) {
+      // a signer without a place on the PDF: the one signature for the document
+      if (turnDirect) {
+        void cropInkDataUrl(turnSignature).then((signatureInk) => {
+          setTurnSignatureInk(signatureInk);
+          finishTurn();
+        });
+        return;
+      }
       finishTurn();
       return;
     }
     void Promise.all([cropInkDataUrl(turnSignature), turnNeedsInitials ? cropInkDataUrl(turnInitials) : Promise.resolve("")]).then(
       ([signatureInk, initialsInk]) => {
+        turnPadBackup.current = null;
         setTurnSignatureInk(signatureInk);
         setTurnInitialsInk(initialsInk);
         setTurnPhase("walk");
+        if (turnDirect) {
+          // the place whose tap asked for the drawing is signed with it
+          const at = turnPendingTap;
+          setTurnPendingTap(null);
+          const tapped = at !== null && at >= 0 ? turnStops[at] : undefined;
+          if (at !== null && tapped && tapped.kind !== "fill" && (tapped.kind === "initials" ? initialsInk : signatureInk)) {
+            setTurnDone((current) =>
+              current[tapped.field.id] ? current : { ...current, [tapped.field.id]: new Date().toISOString() }
+            );
+            const next = nextOpenTurnStop(at, tapped.field.id);
+            if (next >= 0) {
+              window.setTimeout(() => goToTurnStop(next), 450);
+            }
+          }
+          return;
+        }
         setTurnIndex(0);
         if (turnHostWidth < 560 && zoom < 2) {
           // a phone shows the whole page across its width: too small to read what is being signed
@@ -7357,6 +7431,22 @@ export default function PdfDesignerCore(
     }
     setTurnMessage(null);
     setTurnIndex(index);
+    const wasDone = Boolean(turnDone[stop.field.id]);
+    if (turnDirect) {
+      const ink = stop.kind === "initials" ? turnInitialsInk || turnInitials : turnSignatureInk || turnSignature;
+      if (!ink) {
+        // no drawing yet: ask for it, then this place is signed with it
+        setTurnPendingTap(index);
+        setTurnPhase("draw");
+        return;
+      }
+      if (!wasDone) {
+        const next = nextOpenTurnStop(index, stop.field.id);
+        if (next >= 0) {
+          window.setTimeout(() => goToTurnStop(next), 450);
+        }
+      }
+    }
     setTurnDone((current) => {
       const next = { ...current };
       if (next[stop.field.id]) {
@@ -7372,15 +7462,31 @@ export default function PdfDesignerCore(
     if (!stop) {
       return "";
     }
-    if (turnIndex === turnStops.length - 1 && turnMissing.length === 0 && isTurnStopDone(stop)) {
+    if (turnDirect && turnMissing.length === 0 && nextOpenTurnStop(turnIndex) < 0 && isTurnStopDone(stop)) {
+      return "All set. Tap Next.";
+    }
+    if (!turnDirect && turnIndex === turnStops.length - 1 && turnMissing.length === 0 && isTurnStopDone(stop)) {
       return "Check the page, then tap Finish.";
     }
     if (stop.kind === "signature") {
+      if (turnDirect) {
+        return isTurnStopDone(stop)
+          ? turnMissing.length > 0
+            ? "Signed. Tap Next for what is left."
+            : "Signed. Tap the box to take it back."
+          : Object.keys(turnDone).length === 0
+          ? "Read the document, then tap Sign."
+          : "Tap Sign, or the box, to sign here.";
+      }
       return isTurnStopDone(stop) ? "Signed. Tap the box to take it back." : "Tap Sign to put your signature here.";
     }
     if (stop.kind === "initials") {
       return isTurnStopDone(stop)
         ? "Initialed. Tap the box to take it back."
+        : turnDirect
+        ? stop.required
+          ? "Tap the box to add your initials."
+          : "Tap the box to add your initials, or skip this one."
         : stop.required
         ? "Add your initials here."
         : "Add your initials here, or skip this one.";
@@ -7394,11 +7500,55 @@ export default function PdfDesignerCore(
   const turnNeedsAct = Boolean(turnStop && turnStop.kind !== "fill" && !isTurnStopDone(turnStop));
   const actOnTurnStop = (): void => {
     const index = turnIndex;
+    if (turnDirect) {
+      // the place may be on another page or too small to read on a phone: show it while it is signed
+      if (turnHostWidth < 560 && zoom < 2) {
+        setZoom(2);
+        window.setTimeout(() => revealTurnStop(index), 700);
+      } else {
+        revealTurnStop(index);
+      }
+      tapTurnPlace(index);
+      return;
+    }
     tapTurnPlace(index);
     if (index < turnStops.length - 1) {
       window.setTimeout(() => goToTurnStop(index + 1), 450);
     }
   };
+  /* the signer's own turn: Next goes to what still waits and sends the turn when nothing does */
+  const turnUpNext = turnDirect ? nextOpenTurnStop(turnIndex) : -1;
+  const forwardTurn = (): void => {
+    if (!turnDirect) {
+      if (turnIsLast) {
+        finishTurn();
+      } else {
+        goToTurnStop(turnIndex + 1);
+      }
+      return;
+    }
+    if (turnUpNext >= 0) {
+      goToTurnStop(turnUpNext);
+    } else {
+      finishTurn();
+    }
+  };
+  /* a signer without a place or a field on the PDF: one signature for the whole document, in a small window over it */
+  const turnWhole = turnDirect && Boolean(turnLine) && turnStops.length === 0 && hasRenderableDocument && !loadingPdf;
+  const turnWholeAsked = useRef(false);
+  useEffect(() => {
+    turnWholeAsked.current = false;
+  }, [turnLineKey]);
+  useEffect(() => {
+    if (!turnWhole || turnWholeAsked.current || turnPhase !== "walk") {
+      return;
+    }
+    turnWholeAsked.current = true;
+    if (turnAutoStartAsked()) {
+      setTurnPhase("draw");
+    }
+  }, [turnWhole, turnPhase]);
+  const turnKeepInk = turnWhole && !turnRedraw && Boolean(turnSignatureInk) && Boolean(turnSignature);
   const initialsOfName = (name: string): string =>
     name
       .trim()
@@ -7514,7 +7664,10 @@ export default function PdfDesignerCore(
       );
     }
     if (mine) {
-      const anySigned = turnStops.some((stop) => stop.kind === "signature" && turnDone[stop.field.id]);
+      const anySigned = turnStops.some(
+        (stop) =>
+          (stop.kind === "signature" || (turnNoSignature && stop.kind === "initials")) && turnDone[stop.field.id]
+      );
       return (
         <div className="pdf-template-designer__viewer-multi pdf-template-designer__viewer-sigline-text">
           {anySigned
@@ -7582,7 +7735,24 @@ export default function PdfDesignerCore(
     220,
     Math.min(640, turnHostWidth - (turnNeedsInitials && turnHostWidth >= 620 ? 250 : 36))
   );
-  const turnInitialsWidth = turnHostWidth >= 620 ? 190 : Math.min(220, turnHostWidth - 36);
+  // 0.11.0: the signature of this sitting is kept and only the initials are missing (an earlier document had
+  // none): the window asks for the initials alone
+  const turnInitialsOnly =
+    turnDirect &&
+    !turnWhole &&
+    turnNeedsInitials &&
+    !turnUseTyped &&
+    Boolean(turnSignatureInk) &&
+    Boolean(turnSignature) &&
+    !turnInitialsInk &&
+    turnPadBackup.current === null;
+  // ... or the signer has no signature box at all (0.12.0)
+  const turnInitialsAlone = turnInitialsOnly || turnNoSignature;
+  const turnInitialsWidth = turnInitialsAlone
+    ? Math.min(320, turnHostWidth - 36)
+    : turnHostWidth >= 620
+    ? 190
+    : Math.min(220, turnHostWidth - 36);
   const turnPadHeight = turnHostWidth >= 620 ? 220 : 170;
 
   const jumpToNextRequired = () => {
@@ -8034,16 +8204,73 @@ export default function PdfDesignerCore(
           ) : null}
 
           {turnLine && turnPhase === "draw" ? (
-            <div className="pdf-template-designer__turn-draw">
+            <div className={`pdf-template-designer__turn-drawwrap${turnDirect ? " is-over" : ""}`}>
+            <div className="pdf-template-designer__turn-draw" role={turnDirect ? "dialog" : undefined} aria-modal={turnDirect ? true : undefined}>
               <div className="pdf-template-designer__turn-title">
-                Draw your signature once{turnLine.name ? `, ${turnLine.name}` : ""}
+                {turnWhole
+                  ? `Sign here${turnLine.name ? `, ${turnLine.name}` : ""}`
+                  : turnInitialsAlone
+                  ? `Draw your initials${turnLine.name ? `, ${turnLine.name}` : ""}`
+                  : turnDirect
+                  ? `Draw your signature${turnLine.name ? `, ${turnLine.name}` : ""}`
+                  : `Draw your signature once${turnLine.name ? `, ${turnLine.name}` : ""}`}
               </div>
-              <div className="pdf-template-designer__turn-text">
-                You will tap each place on the document to add{" "}
-                {turnNeedsInitials ? "your initials or your signature" : "your signature"}. Nothing is signed until
-                you tap it.
-              </div>
+              {turnWhole ? (
+                <div className="pdf-template-designer__turn-text">
+                  {turnLine.statement || "Your signature goes at the end of this document."}
+                </div>
+              ) : turnNoSignature ? (
+                <div className="pdf-template-designer__turn-text">
+                  {turnDirect
+                    ? turnPendingTap !== null && turnPendingTap >= 0
+                      ? "You draw your initials once. The box you tapped is filled with them. After that, a tap fills a box."
+                      : "You draw your initials once. A tap fills a box with them."
+                    : "You will tap each place on the document to add your initials. Nothing is initialed until you tap it."}
+                </div>
+              ) : turnInitialsOnly ? (
+                <div className="pdf-template-designer__turn-text">
+                  Your signature is kept. You draw your initials once. The box you tapped is filled with them. After
+                  that, a tap fills a box.
+                </div>
+              ) : turnDirect ? (
+                <div className="pdf-template-designer__turn-text">
+                  {turnNeedsInitials ? "You draw your signature and your initials once." : "You draw your signature once."}{" "}
+                  {turnPendingTap !== null && turnPendingTap >= 0
+                    ? "The box you tapped is filled with it. After that, a tap fills a box."
+                    : "A tap fills a box with it."}
+                </div>
+              ) : (
+                <div className="pdf-template-designer__turn-text">
+                  You will tap each place on the document to add{" "}
+                  {turnNeedsInitials ? "your initials or your signature" : "your signature"}. Nothing is signed until
+                  you tap it.
+                </div>
+              )}
+              {turnKeepInk ? (
+                <div className="pdf-template-designer__turn-kept">
+                  <div className="pdf-template-designer__turn-pad-head">
+                    <span className="pdf-template-designer__turn-lab">Your signature</span>
+                    <span className="pdf-template-designer__turn-pad-actions">
+                      <button
+                        type="button"
+                        className="pdf-template-designer__turn-link"
+                        onClick={() => {
+                          setTurnRedraw(true);
+                          setTurnSignature("");
+                          setTurnTypedName("");
+                        }}
+                      >
+                        Draw a new signature
+                      </button>
+                    </span>
+                  </div>
+                  <div className="pdf-template-designer__turn-kept-ink">
+                    <img src={turnSignatureInk} alt="Your signature" draggable={false} />
+                  </div>
+                </div>
+              ) : (
               <div className="pdf-template-designer__turn-pads">
+                {turnInitialsAlone ? null : (
                 <div className="pdf-template-designer__turn-pad" style={{ width: turnPadWidth }}>
                   <div className="pdf-template-designer__turn-pad-head">
                     <span className="pdf-template-designer__turn-lab">Your signature</span>
@@ -8110,6 +8337,7 @@ export default function PdfDesignerCore(
                     />
                   </div>
                 </div>
+                )}
                 {turnNeedsInitials ? (
                   <div className="pdf-template-designer__turn-pad" style={{ width: turnInitialsWidth }}>
                     <div className="pdf-template-designer__turn-pad-head">
@@ -8145,6 +8373,7 @@ export default function PdfDesignerCore(
                   </div>
                 ) : null}
               </div>
+              )}
               {turnMessage ? <div className="pdf-template-designer__alert">{turnMessage}</div> : null}
               {turnPadNote ? <div className="pdf-template-designer__turn-padnote">{turnPadNote}</div> : null}
               <div className="pdf-template-designer__turn-foot">
@@ -8156,29 +8385,44 @@ export default function PdfDesignerCore(
                     turnStops.filter((stop) => stop.kind === "initials").length
                       ? `${turnStops.filter((stop) => stop.kind === "initials").length} to initial`
                       : "",
-                    `${Math.max(1, turnStops.filter((stop) => stop.kind === "signature").length)} to sign`
+                    turnNoSignature
+                      ? ""
+                      : `${Math.max(1, turnStops.filter((stop) => stop.kind === "signature").length)} to sign`
                   ]
                     .filter(Boolean)
                     .join(" · ")}
                 </span>
-                {turnStartMode === "trigger" ? (
-                  <button
-                    type="button"
-                    className="pdf-template-designer__turn-btn"
-                    onClick={() => setTurnTriggered(false)}
-                  >
-                    Cancel
-                  </button>
-                ) : null}
+                <button
+                  type="button"
+                  className="pdf-template-designer__turn-btn"
+                  onClick={() => {
+                    if (turnDirect) {
+                      setTurnMessage(null);
+                      setTurnPendingTap(null);
+                      if (turnPadBackup.current) {
+                        setTurnSignature(turnPadBackup.current.signature);
+                        setTurnInitials(turnPadBackup.current.initials);
+                        setTurnTypedName(turnPadBackup.current.typedName);
+                        turnPadBackup.current = null;
+                      }
+                      setTurnPhase("walk");
+                    } else {
+                      setTurnTriggered(false);
+                    }
+                  }}
+                >
+                  Cancel
+                </button>
                 <button
                   type="button"
                   className="pdf-template-designer__turn-btn pdf-template-designer__turn-btn--primary"
-                  disabled={!turnSignature || (turnNeedsInitials && !turnInitials)}
+                  disabled={turnNoSignature ? !turnInitials : !turnSignature || (turnNeedsInitials && !turnInitials)}
                   onClick={startTurnWalk}
                 >
-                  Start
+                  {turnWhole ? "Sign" : turnInitialsAlone && turnDirect ? "Use these initials" : turnDirect ? "Use this signature" : "Start"}
                 </button>
               </div>
+            </div>
             </div>
           ) : null}
           <div
@@ -8186,7 +8430,7 @@ export default function PdfDesignerCore(
               useScrollableDocumentLayout
                 ? " pdf-template-designer__viewer--scrolling"
                 : ""
-            }${turnLine && turnPhase === "draw" ? " is-turn-hidden" : ""}`}
+            }${turnLine && turnPhase === "draw" && !turnDirect ? " is-turn-hidden" : ""}`}
             ref={viewerRef}
           >
             {!basePdfId ? (
@@ -8262,70 +8506,122 @@ export default function PdfDesignerCore(
               </div>
             ) : null}
           </div>
-          {turnLine && turnPhase === "ready" ? (
-            <div className="pdf-template-designer__turn-bar pdf-template-designer__turn-bar--ready" role="group" aria-label="Signing">
+          {turnLine && turnWalking && turnWhole ? (
+            <div className="pdf-template-designer__turn-bar pdf-template-designer__turn-bar--direct" role="group" aria-label="Signing">
               <div className="pdf-template-designer__turn-bar-info">
-                <b>Ready to sign{turnLine.name ? `, ${turnLine.name}` : ""}?</b>
-                <span className="pdf-template-designer__turn-hint">Read the document first. {turnCounts}.</span>
+                <b>{turnLine.title}</b>
+                <span className={`pdf-template-designer__turn-hint${turnMessage ? " is-warning" : ""}`}>
+                  {turnPhase === "sending" ? "Saving your signature…" : turnMessage || "Read the document, then tap Sign."}
+                </span>
               </div>
               <div className="pdf-template-designer__turn-bar-btns">
                 <button
                   type="button"
                   className="pdf-template-designer__turn-btn pdf-template-designer__turn-btn--primary"
-                  onClick={() => setTurnPhase("draw")}
+                  disabled={turnPhase === "sending"}
+                  onClick={() => {
+                    setTurnMessage(null);
+                    setTurnRedraw(false);
+                    setTurnPhase("draw");
+                  }}
                 >
-                  Start signing
+                  Sign
                 </button>
               </div>
             </div>
           ) : null}
-          {turnLine && turnWalking ? (
-            <div className="pdf-template-designer__turn-bar" role="group" aria-label="Signing steps">
+          {turnLine && turnWalking && !turnWhole && (turnStops.length > 0 || !turnDirect) ? (
+            <div
+              className={`pdf-template-designer__turn-bar${turnDirect ? " pdf-template-designer__turn-bar--direct" : ""}`}
+              role="group"
+              aria-label="Signing steps"
+            >
               <div className="pdf-template-designer__turn-bar-info">
-                <b>
-                  {Math.min(turnIndex + 1, turnStops.length)} of {turnStops.length}
-                </b>
-                <span className="pdf-template-designer__turn-meter">
-                  <i
-                    style={{
-                      width: `${turnStops.length ? Math.round(((turnIndex + 1) / turnStops.length) * 100) : 100}%`
-                    }}
-                  />
-                </span>
+                {!turnDirect || turnStops.length > 1 ? (
+                  <b>
+                    {Math.min(turnIndex + 1, turnStops.length)} of {turnStops.length}
+                  </b>
+                ) : null}
+                {!turnDirect || turnStops.length > 1 ? (
+                  <span className="pdf-template-designer__turn-meter">
+                    <i
+                      style={{
+                        width: `${turnStops.length ? Math.round(((turnIndex + 1) / turnStops.length) * 100) : 100}%`
+                      }}
+                    />
+                  </span>
+                ) : null}
                 <span className={`pdf-template-designer__turn-hint${turnMessage ? " is-warning" : ""}`}>
-                  {turnPhase === "sending" ? "Saving your signature…" : turnMessage || turnHint}
+                  {turnPhase === "sending"
+                    ? turnNoSignature
+                      ? "Saving your initials…"
+                      : "Saving your signature…"
+                    : turnMessage || turnHint}
                 </span>
               </div>
               <div className="pdf-template-designer__turn-bar-btns">
-                <button
-                  type="button"
-                  className="pdf-template-designer__turn-btn"
-                  disabled={turnPhase === "sending"}
-                  onClick={() => (turnIndex === 0 ? setTurnPhase("draw") : goToTurnStop(turnIndex - 1))}
-                >
-                  Back
-                </button>
+                {turnDirect ? (
+                  turnIndex === 0 ? (
+                    (turnNoSignature ? turnInitialsInk : turnSignatureInk) ? (
+                      <button
+                        type="button"
+                        className="pdf-template-designer__turn-btn pdf-template-designer__turn-btn--quiet"
+                        disabled={turnPhase === "sending"}
+                        onClick={() => {
+                          setTurnMessage(null);
+                          // a new drawing starts on empty pads (the old drawing stayed on the pad before)
+                          turnPadBackup.current = { signature: turnSignature, initials: turnInitials, typedName: turnTypedName };
+                          setTurnSignature("");
+                          setTurnInitials("");
+                          setTurnTypedName("");
+                          setTurnPendingTap(-1);
+                          setTurnPhase("draw");
+                        }}
+                      >
+                        {turnNoSignature ? "Draw new initials" : "Draw a new signature"}
+                      </button>
+                    ) : null
+                  ) : (
+                    <button
+                      type="button"
+                      className="pdf-template-designer__turn-btn"
+                      disabled={turnPhase === "sending"}
+                      onClick={() => goToTurnStop(turnIndex - 1)}
+                    >
+                      Back
+                    </button>
+                  )
+                ) : (
+                  <button
+                    type="button"
+                    className="pdf-template-designer__turn-btn"
+                    disabled={turnPhase === "sending"}
+                    onClick={() => (turnIndex === 0 ? setTurnPhase("draw") : goToTurnStop(turnIndex - 1))}
+                  >
+                    Back
+                  </button>
+                )}
                 {turnNeedsAct && turnStop && !turnStop.required ? (
                   <button
                     type="button"
                     className="pdf-template-designer__turn-btn"
                     disabled={turnPhase === "sending"}
-                    onClick={() => (turnIsLast ? finishTurn() : goToTurnStop(turnIndex + 1))}
+                    onClick={forwardTurn}
                   >
-                    {turnIsLast ? "Finish" : "Skip"}
+                    {!turnDirect && turnIsLast ? "Finish" : "Skip"}
                   </button>
                 ) : null}
                 <button
                   type="button"
                   className="pdf-template-designer__turn-btn pdf-template-designer__turn-btn--primary"
                   disabled={turnPhase === "sending"}
-                  onClick={() => (turnNeedsAct ? actOnTurnStop() : turnIsLast ? finishTurn() : goToTurnStop(turnIndex + 1))}
+                  onClick={() => (turnNeedsAct ? actOnTurnStop() : forwardTurn())}
                 >
                   {turnNeedsAct
                     ? turnStop && turnStop.kind === "initials"
                       ? "Add initials"
                       : "Sign"
-                    : turnIsLast
+                    : !turnDirect && turnIsLast
                     ? "Finish"
                     : "Next"}
                 </button>

@@ -1,3 +1,22 @@
+## 0.12.0 (initials-only signers)
+Decision of 12/7, the same change as Form Studio 0.23.0, so both designers check and sign alike.
+- CHANGE (designer, Check): a signer may have initials boxes only. A signer needs at least one signature or initials box (was: a signature box); a signer with only a date, printed name or title (or only fields) is still a problem. Texts: "... has no signature or initials box on the template. Every signer needs one before the template can be published." and "... has places on the template but no signature or initials box. ...".
+- CHANGE (signing turn): a signer whose only boxes are initials is asked for the initials alone ("Draw your initials", one pad, "Use these initials"); it asked for a signature drawing too. The turn then sends an empty `signature`, the `initials` drawing and the tapped places (`{"initials.1":"<time>", ...}`). The bar offers "Draw new initials", the count has no "to sign", and the signer's date place shows today's date after the first initials. Initials drawn without a signature are not kept for the next document of the sitting (the kept drawing needs a signature).
+- No widget XML change.
+
+## 0.11.0 (the signer's own turn starts in the document)
+Dev stand-up 12/4, the same step cut as Form Studio 0.21.0, so a flexible layout and a fixed layout document sign alike.
+- CHANGE (the signer's own turn: client signing, portal; `turnStart` = auto): no "Ready to sign?" bar and no "Start signing". The places are live as soon as the document waits for the signer. A tap on a box (or the bar's Sign) with no drawing yet opens "Draw your signature" as a small window over the document (the document is no longer hidden); "Use this signature" fills the box that was tapped. After that a tap signs and the turn moves to the next open place.
+- NEW: one drawing for a sitting. The drawing is kept in the page for the same client for 20 minutes and shared with the Form Studio widget (`window.__olariTurnInk`), so a hand-over with both kinds of document asks for one drawing. `window.olariForgetSignature()` clears it. "Draw a new signature" is in the bar on the first place.
+- CHANGE: the bar's last button is "Next" (was "Finish"); it goes to what still waits and sends the turn when nothing does. The instruction is dark and semi-bold. With one place the "1 of 1" count is left out.
+- NEW: a signer with no place and no field on the PDF gets a bar "Read the document, then tap Sign." and a small window over the document: the signer's statement, the drawing of this sitting (or the pad) and Sign. A page button with class `fs-turn-autostart` opens that window at once when it was pressed in the last 30 seconds.
+- NEW: signer states with a key `sigline.page.N` are read (their kind comes from the state's `kind`); a state may carry `statement`.
+- The staff-started walk (`turnStart` = trigger) is unchanged: it still hides the document while drawing and ends with Finish.
+- CHANGE (designer, Check): a signer without a signature box reads "has no signature box on the template. Every signer needs one before the template can be published." (publish rule of 12/4), no longer "will print on the Signatures page at the end".
+- FIX: "Draw a new signature" in the bar opens empty pads (the old drawing stayed on the pad and new strokes went on top of it). Cancel keeps the earlier drawing.
+- CHANGE: when the signature of this sitting is kept and only the initials are missing (an earlier document had none), the window is "Draw your initials" with the initials pad alone and "Use these initials". It showed both pads under "Draw your signature".
+- No widget XML change.
+
 # Release Notes
 
 ## 0.10.7 - 2026-12-03
