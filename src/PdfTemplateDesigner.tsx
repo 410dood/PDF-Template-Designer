@@ -21,6 +21,7 @@ import type {
   EditableValue,
   IconValue,
   ListAttributeValue,
+  ListExpressionValue,
   ListValue
 } from "mendix";
 import { Big } from "big.js";
@@ -70,6 +71,12 @@ export interface PdfDesignerCoreProps {
   tokenCatalogLabelAttr?: ListAttributeValue<string>;
   tokenCatalogKindAttr?: ListAttributeValue<string>;
   tokenCatalogSampleAttr?: ListAttributeValue<string>;
+  clientQuestionsSource?: ListValue;
+  clientQuestionNameAttr?: ListAttributeValue<string>;
+  clientQuestionLabelAttr?: ListAttributeValue<string>;
+  clientQuestionTypeAttr?: ListAttributeValue<string>;
+  clientQuestionChoicesAttr?: ListAttributeValue<string>;
+  clientQuestionKpiExpr?: ListExpressionValue<string>;
   paletteTokenKeys?: string;
   pdfJsWorkerUrl?: DynamicValue<string>;
   pdfJsScriptUrl?: DynamicValue<string>;
@@ -283,9 +290,72 @@ interface TemplateField {
   required: boolean;
   /** signer key ("sigline.client") of the signer who fills this field in during their turn; "" = anyone while drafting */
   owner: string;
+  /** FieldName of the client question (Az_Configuration.CustomFieldDefinition) this field answers; "" = a regular field */
+  clientQuestion: string;
 }
 
-type SerializedTemplateField = Omit<TemplateField, "id" | "owner"> & { owner?: string };
+type SerializedTemplateField = Omit<TemplateField, "id" | "owner" | "clientQuestion"> & {
+  owner?: string;
+  clientQuestion?: string;
+};
+
+/* Client questions: the customer's own questions (Admin Center > Client questions). A field linked to one stores the
+   question's name as "clientQuestion"; publishing links the field snapshot row to the question and the answer is then
+   reported with the intake answers to the same question. Same rule as the Form Studio designer. */
+interface ClientQuestionEntry {
+  name: string;
+  label: string;
+  /** normalized answer type: text, textarea, date, integer, decimal, boolean, singleselect, multipleselect */
+  dataType: string;
+  choices: string[];
+  kpi: string;
+}
+function normalizeClientQuestionType(raw: unknown): string {
+  return String(raw ?? "")
+    .trim()
+    .replace(/^_+/, "")
+    .toLowerCase();
+}
+/** Which questions a fixed-layout field can answer: the field keeps its own type, so the answer types must agree. */
+/* Same wording and tooltip as the Form Studio designer: keep the two alike. */
+const CLIENT_QUESTION_INACTIVE_TIP =
+  "This client question is switched off on the Client questions page, or it does not exist in this environment. The field stays on this template and keeps working. If the question is only switched off, answers are still reported with it; it just cannot be added to other fields. Switch it back on there, or unlink the field to make it a regular field.";
+
+function clientQuestionFitsField(type: FieldType, dataType: string): boolean {
+  switch (type) {
+    case "checkbox":
+      return dataType === "boolean";
+    case "date":
+      return dataType === "date";
+    case "select":
+    case "radio":
+      return dataType === "singleselect";
+    case "text":
+      return dataType === "text" || dataType === "textarea" || dataType === "integer" || dataType === "decimal";
+    default:
+      return false;
+  }
+}
+function clientQuestionTypeText(dataType: string): string {
+  switch (dataType) {
+    case "boolean":
+      return "Yes / No";
+    case "date":
+      return "Date";
+    case "integer":
+      return "Whole number";
+    case "decimal":
+      return "Number";
+    case "singleselect":
+      return "Pick one";
+    case "multipleselect":
+      return "Pick several";
+    case "textarea":
+      return "Long text";
+    default:
+      return "Short text";
+  }
+}
 
 interface TemplateDefinition {
   basePdf?: { fileId?: string };
@@ -1577,6 +1647,7 @@ function normalizeField(input: any, index: number): TemplateField {
   const align = isAlign(input?.align) ? input.align : defaults.align;
   const required = Boolean(input?.required);
   const owner = typeof input?.owner === "string" ? input.owner.trim() : "";
+  const clientQuestion = typeof input?.clientQuestion === "string" ? input.clientQuestion.trim() : "";
 
   return {
     id,
@@ -1601,7 +1672,8 @@ function normalizeField(input: any, index: number): TemplateField {
     fontSize,
     align,
     required,
-    owner
+    owner,
+    clientQuestion
   };
 }
 
@@ -1716,7 +1788,8 @@ function buildTemplateJson(
       fontSize: field.fontSize,
       align: field.align,
       required: field.required,
-      ...(field.owner ? { owner: field.owner } : {})
+      ...(field.owner ? { owner: field.owner } : {}),
+      ...(field.clientQuestion ? { clientQuestion: field.clientQuestion } : {})
     })),
     meta: {
       units: "pt",
@@ -1811,7 +1884,8 @@ function areFieldsEqual(
       a.fontSize !== b.fontSize ||
       a.align !== b.align ||
       a.required !== b.required ||
-      a.owner !== b.owner
+      a.owner !== b.owner ||
+      a.clientQuestion !== b.clientQuestion
     ) {
       return false;
     }
@@ -3303,6 +3377,44 @@ export default function PdfDesignerCore(
     props.tokenCatalogKindAttr,
     props.tokenCatalogSampleAttr
   ]);
+  const clientQuestionCatalog = useMemo<ClientQuestionEntry[]>(() => {
+    const source = props.clientQuestionsSource;
+    const nameAttr = props.clientQuestionNameAttr;
+    if (!source || source.status !== "available" || !nameAttr) {
+      return [];
+    }
+    const entries: ClientQuestionEntry[] = [];
+    const seen = new Set<string>();
+    for (const item of source.items || []) {
+      const name = String(nameAttr.get(item).value ?? "").trim();
+      if (!name || seen.has(name)) {
+        continue;
+      }
+      seen.add(name);
+      const label = String(props.clientQuestionLabelAttr?.get(item).value ?? "").trim();
+      const choices = String(props.clientQuestionChoicesAttr?.get(item).value ?? "")
+        .split(",")
+        .map((choice) => choice.trim())
+        .filter((choice) => choice.length > 0);
+      entries.push({
+        name,
+        label: label || name,
+        dataType: normalizeClientQuestionType(props.clientQuestionTypeAttr?.get(item).value),
+        choices,
+        kpi: String(props.clientQuestionKpiExpr?.get(item).value ?? "").trim()
+      });
+    }
+    return entries;
+  }, [
+    props.clientQuestionsSource,
+    props.clientQuestionsSource?.status,
+    props.clientQuestionsSource?.items,
+    props.clientQuestionNameAttr,
+    props.clientQuestionLabelAttr,
+    props.clientQuestionTypeAttr,
+    props.clientQuestionChoicesAttr,
+    props.clientQuestionKpiExpr
+  ]);
   const tokenLabelByKey = useMemo(() => {
     const map: Record<string, string> = {};
     for (const entry of tokenCatalog) {
@@ -4771,7 +4883,8 @@ export default function PdfDesignerCore(
         fontSize,
         align,
         required: overrides?.required ?? false,
-        owner: overrides?.owner ?? ""
+        owner: overrides?.owner ?? "",
+        clientQuestion: ""
       };
     },
     [pageIndex, pageSize, snapEnabled]
@@ -7285,6 +7398,9 @@ export default function PdfDesignerCore(
     return typeof value === "boolean" ? value : String(value || "").trim().length > 0;
   };
   const turnMissing = turnStops.filter((stop) => stop.required && !isTurnStopDone(stop));
+  /* 0.12.1, the signer's own turn: from the first box signed the signer's answers are fixed; taking the signature
+     back (a tap on a signed box) opens them again. Same as Form Studio 0.24.4. */
+  const turnFillsLocked = turnDirect && Object.keys(turnDone).length > 0;
   const revealTurnStop = (index: number): void => {
     const stop = turnStops[index];
     if (!stop) {
@@ -7432,6 +7548,15 @@ export default function PdfDesignerCore(
     setTurnMessage(null);
     setTurnIndex(index);
     const wasDone = Boolean(turnDone[stop.field.id]);
+    if (turnDirect && !wasDone) {
+      // 0.12.1: signing fixes the answers, so a required one comes first
+      const unanswered = turnStops.findIndex((other) => other.kind === "fill" && other.required && !isTurnStopDone(other));
+      if (unanswered >= 0) {
+        goToTurnStop(unanswered);
+        setTurnMessage("Please answer this question before you sign.");
+        return;
+      }
+    }
     if (turnDirect) {
       const ink = stop.kind === "initials" ? turnInitialsInk || turnInitials : turnSignatureInk || turnSignature;
       if (!ink) {
@@ -7461,6 +7586,11 @@ export default function PdfDesignerCore(
     const stop = turnStops[turnIndex];
     if (!stop) {
       return "";
+    }
+    if (turnFillsLocked && stop.kind === "fill") {
+      return `${stop.field.label.trim() || "Your answer"}: signed, so it can no longer be changed. To change it, tap your ${
+        turnNoSignature ? "initials" : "signature"
+      } to take ${turnNoSignature ? "them" : "it"} back.`;
     }
     if (turnDirect && turnMissing.length === 0 && nextOpenTurnStop(turnIndex) < 0 && isTurnStopDone(stop)) {
       return "All set. Tap Next.";
@@ -7583,7 +7713,12 @@ export default function PdfDesignerCore(
     if (field.type === "checkbox") {
       return (
         <label className="pdf-template-designer__viewer-checkbox pdf-template-designer__viewer-checkbox--horizontal">
-          <input type="checkbox" checked={Boolean(value)} onChange={(event) => set(event.target.checked)} />
+          <input
+            type="checkbox"
+            checked={Boolean(value)}
+            disabled={turnFillsLocked}
+            onChange={(event) => set(event.target.checked)}
+          />
           <span>{field.showLabel ? field.label || "" : ""}</span>
         </label>
       );
@@ -7594,6 +7729,7 @@ export default function PdfDesignerCore(
           className="pdf-template-designer__viewer-input pdf-template-designer__viewer-select"
           value={String(value || "")}
           style={inputStyle}
+          disabled={turnFillsLocked}
           onChange={(event) => set(event.target.value)}
         >
           <option value="" />
@@ -7610,7 +7746,13 @@ export default function PdfDesignerCore(
         <div className="pdf-template-designer__viewer-radio">
           {field.options.map((option) => (
             <label key={option} className="pdf-template-designer__viewer-radio-option">
-              <input type="radio" name={`turn_${field.id}`} checked={value === option} onChange={() => set(option)} />
+              <input
+                type="radio"
+                name={`turn_${field.id}`}
+                checked={value === option}
+                disabled={turnFillsLocked}
+                onChange={() => set(option)}
+              />
               <span>{option}</span>
             </label>
           ))}
@@ -7623,6 +7765,7 @@ export default function PdfDesignerCore(
         type={field.type === "date" ? "date" : "text"}
         value={String(value || "")}
         style={inputStyle}
+        disabled={turnFillsLocked}
         onChange={(event) => set(event.target.value)}
       />
     );
@@ -9730,6 +9873,77 @@ export default function PdfDesignerCore(
                           </select>
                         </div>
                       ) : null}
+                      {!selectedFieldIsSignerPlace &&
+                      !fieldShapeOf(selectedField) &&
+                      (selectedField.clientQuestion ||
+                        (FILL_FIELD_TYPES.includes(selectedField.type) && clientQuestionCatalog.length > 0))
+                        ? (() => {
+                            const linked = clientQuestionCatalog.find(
+                              (entry) => entry.name === selectedField.clientQuestion
+                            );
+                            const usedElsewhere = new Set(
+                              fields
+                                .filter((field) => field.id !== selectedField.id && field.clientQuestion)
+                                .map((field) => field.clientQuestion)
+                            );
+                            const choices = clientQuestionCatalog.filter(
+                              (entry) =>
+                                entry.name === selectedField.clientQuestion ||
+                                (clientQuestionFitsField(selectedField.type, entry.dataType) &&
+                                  !usedElsewhere.has(entry.name))
+                            );
+                            return (
+                              <div className="pdf-template-designer__client-question">
+                                <div className="pdf-template-designer__label">Client question</div>
+                                <select
+                                  className="pdf-template-designer__select"
+                                  value={selectedField.clientQuestion}
+                                  onChange={(event) => {
+                                    const entry = clientQuestionCatalog.find(
+                                      (candidate) => candidate.name === event.target.value
+                                    );
+                                    updateField(selectedField.id, {
+                                      clientQuestion: entry ? entry.name : "",
+                                      ...(entry &&
+                                      (selectedField.type === "select" || selectedField.type === "radio") &&
+                                      entry.choices.length > 0
+                                        ? { options: entry.choices }
+                                        : {})
+                                    });
+                                  }}
+                                >
+                                  <option value="">None (regular field)</option>
+                                  {selectedField.clientQuestion && !linked ? (
+                                    <option value={selectedField.clientQuestion}>
+                                      {selectedField.clientQuestion} (not an actively tracked question)
+                                    </option>
+                                  ) : null}
+                                  {choices.map((entry) => (
+                                    <option key={entry.name} value={entry.name}>
+                                      {entry.label} ({clientQuestionTypeText(entry.dataType)})
+                                    </option>
+                                  ))}
+                                </select>
+                                {selectedField.clientQuestion && !linked ? (
+                                  <span
+                                    className="pdf-template-designer__client-question-inactive"
+                                    title={CLIENT_QUESTION_INACTIVE_TIP}
+                                  >
+                                    Not an actively tracked question
+                                  </span>
+                                ) : (
+                                  <div className="pdf-template-designer__status">
+                                    {linked
+                                      ? linked.kpi
+                                        ? `The answer is reported with every other answer to this question and counts toward the KPI "${linked.kpi}".`
+                                        : "The answer is reported with every other answer to this question, on any template and at intake."
+                                      : "Pick a client question to report this answer with the intake answers to the same question. Only questions that fit this kind of field are listed, each once per template."}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()
+                        : null}
                       {showPropertyShowLabel ||
                       showPropertyRequired ||
                       selectedFieldSupportsTransparentBackground ? (

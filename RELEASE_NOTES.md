@@ -1,3 +1,18 @@
+## 0.13.0 (client questions on fixed-layout templates)
+Bill + Heather, 12/18: a customer's own question is defined once (Admin Center > Client questions) and reported the same way wherever it is asked. The same link as Form Studio 0.29.0, so both designers work alike.
+- NEW (designer, field properties): "Client question" on a text, date, checkbox, drop-down or radio field. The list holds the active questions whose answer type fits the field (checkbox: Yes / No; date: Date; text: short text, long text, numbers; drop-down / radio: Pick one), each once per template. Picking one stores its name on the field as `clientQuestion`; a drop-down or radio field takes the question's choices. "None (regular field)" takes the link off. The key, label and position stay the template's.
+- Publishing links the field snapshot row to the question, and the answer row of a linked field is kept for reporting (model side).
+- Pick-several questions cannot be linked on a fixed layout (no field of that kind).
+- A field linked to a question that is switched off shows "Not an actively tracked question", with a tooltip that explains it. Form Studio shows the same.
+- NEW widget XML properties (group Client Data): `clientQuestionsSource`, `clientQuestionNameAttr`, `clientQuestionLabelAttr`, `clientQuestionTypeAttr`, `clientQuestionChoicesAttr`, `clientQuestionKpiExpr`. Update the widget in Studio Pro after copying the mpk.
+
+## 0.12.1 (answers are fixed once the signer signs)
+Bill, dev stand-up 12/8, the same change as Form Studio 0.24.4, so both designers sign alike.
+- CHANGE (the signer's own turn): from the first signature or initials box signed, the signer's own questions on the PDF are disabled. A tap on a signed box takes the signature back, as before; with no box signed the questions can be changed again. On a locked question the bar says "<label>: signed, so it can no longer be changed. To change it, tap your signature to take it back."
+- CHANGE: a tap on a box is refused while a required question of that signer has no answer: the turn goes to the question and says "Please answer this question before you sign."
+- The staff-started walk is unchanged.
+- No widget XML change.
+
 ## 0.12.0 (initials-only signers)
 Decision of 12/7, the same change as Form Studio 0.23.0, so both designers check and sign alike.
 - CHANGE (designer, Check): a signer may have initials boxes only. A signer needs at least one signature or initials box (was: a signature box); a signer with only a date, printed name or title (or only fields) is still a problem. Texts: "... has no signature or initials box on the template. Every signer needs one before the template can be published." and "... has places on the template but no signature or initials box. ...".

@@ -95,6 +95,44 @@
                     <attributeType name="String" />
                 </attributeTypes>
             </property>
+            <property key="clientQuestionsSource" type="datasource" isList="true" required="false">
+                <caption>Client questions</caption>
+                <description>Designer mode: the customer's active client questions (Az_Configuration.CustomFieldDefinition). A field linked to one stores the question's name as "clientQuestion".</description>
+            </property>
+            <property key="clientQuestionNameAttr" type="attribute" dataSource="clientQuestionsSource" required="false">
+                <caption>Client question: name</caption>
+                <description>FieldName: what identifies the question, also in another environment.</description>
+                <attributeTypes>
+                    <attributeType name="String" />
+                </attributeTypes>
+            </property>
+            <property key="clientQuestionLabelAttr" type="attribute" dataSource="clientQuestionsSource" required="false">
+                <caption>Client question: question text</caption>
+                <description>FieldLabel: the question as staff read it.</description>
+                <attributeTypes>
+                    <attributeType name="String" />
+                </attributeTypes>
+            </property>
+            <property key="clientQuestionTypeAttr" type="attribute" dataSource="clientQuestionsSource" required="false">
+                <caption>Client question: answer type</caption>
+                <description>DataType. Decides which fields can answer the question.</description>
+                <attributeTypes>
+                    <attributeType name="String" />
+                    <attributeType name="Enum" />
+                </attributeTypes>
+            </property>
+            <property key="clientQuestionChoicesAttr" type="attribute" dataSource="clientQuestionsSource" required="false">
+                <caption>Client question: choices</caption>
+                <description>SelectValues: the choices of a pick-one question, separated by commas.</description>
+                <attributeTypes>
+                    <attributeType name="String" />
+                </attributeTypes>
+            </property>
+            <property key="clientQuestionKpiExpr" type="expression" dataSource="clientQuestionsSource" required="false">
+                <caption>Client question: KPI</caption>
+                <description>Name of the KPI the question counts toward, or empty.</description>
+                <returnType type="String" />
+            </property>
             <property key="paletteTokenKeys" type="string" required="false" defaultValue="client.full_name,client.dob,client.chart_id,sys.date,doc.provider_name">
                 <caption>Palette tokens</caption>
                 <description>Comma-separated token keys shown as ready-to-drag items in the Client data palette group. Keys missing from the catalog are skipped.</description>

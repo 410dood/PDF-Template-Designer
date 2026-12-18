@@ -4,7 +4,7 @@
  * @author Mendix Widgets Framework Team
  */
 import { CSSProperties } from "react";
-import { ActionValue, DynamicValue, EditableValue, ListValue, Option, ListAttributeValue, WebIcon } from "mendix";
+import { ActionValue, DynamicValue, EditableValue, ListValue, Option, ListAttributeValue, ListExpressionValue, WebIcon } from "mendix";
 import { Big } from "big.js";
 
 export interface DataSourceType {
@@ -64,6 +64,12 @@ export interface PdfTemplateDesignerContainerProps {
     tokenCatalogLabelAttr?: ListAttributeValue<string>;
     tokenCatalogKindAttr?: ListAttributeValue<string>;
     tokenCatalogSampleAttr?: ListAttributeValue<string>;
+    clientQuestionsSource?: ListValue;
+    clientQuestionNameAttr?: ListAttributeValue<string>;
+    clientQuestionLabelAttr?: ListAttributeValue<string>;
+    clientQuestionTypeAttr?: ListAttributeValue<string>;
+    clientQuestionChoicesAttr?: ListAttributeValue<string>;
+    clientQuestionKpiExpr?: ListExpressionValue<string>;
     paletteTokenKeys: string;
     viewMode: ViewModeEnum;
     showPagesSection: boolean;
@@ -182,6 +188,12 @@ export interface PdfTemplateDesignerPreviewProps {
     tokenCatalogLabelAttr: string;
     tokenCatalogKindAttr: string;
     tokenCatalogSampleAttr: string;
+    clientQuestionsSource: {} | { caption: string } | { type: string } | null;
+    clientQuestionNameAttr: string;
+    clientQuestionLabelAttr: string;
+    clientQuestionTypeAttr: string;
+    clientQuestionChoicesAttr: string;
+    clientQuestionKpiExpr: string;
     paletteTokenKeys: string;
     viewMode: ViewModeEnum;
     showPagesSection: boolean;
