@@ -292,12 +292,45 @@ interface TemplateField {
   owner: string;
   /** FieldName of the client question (Az_Configuration.CustomFieldDefinition) this field answers; "" = a regular field */
   clientQuestion: string;
+  /** Client data key ("client.city") this field starts with when the document opens (0.14.0, as Form Studio's
+      prefillTokenKey); "" = a regular field. Staff can change the value; the change stays on the document. */
+  prefillTokenKey: string;
 }
 
-type SerializedTemplateField = Omit<TemplateField, "id" | "owner" | "clientQuestion"> & {
+type SerializedTemplateField = Omit<TemplateField, "id" | "owner" | "clientQuestion" | "prefillTokenKey"> & {
   owner?: string;
   clientQuestion?: string;
+  prefillTokenKey?: string;
 };
+
+/* 0.14.0: one switch on a placed client data item, the same as Form Studio 0.30.0. Off: the item prints the client's
+   value (a text with one {token}). On: it is a text or date field that starts with the client's value. */
+const CLIENT_DATA_EDIT_LABEL = "Staff can change this on the document";
+const CLIENT_DATA_SINGLE_TOKEN = /^\s*\{\s*([A-Za-z0-9_.-]+)\s*\}\s*$/;
+/** The client data key a placed item prints, when the item is that one value and nothing else; "" otherwise. */
+function clientDataTokenOfField(field: { type: string; variablesSampleData: string }): string {
+  if (field.type !== "multiVariableText") {
+    return "";
+  }
+  const match = CLIENT_DATA_SINGLE_TOKEN.exec(field.variablesSampleData || "");
+  return match ? match[1] : "";
+}
+/** Why staff cannot be allowed to change this client data item on a document ("" when they can). */
+function clientDataEditBlockedReason(tokenKey: string): string {
+  // 0.30.0 / 0.14.0: the staff name values (OLA-2054) can be changed on a document too, e.g. "Completed by".
+  if (
+    !tokenKey.startsWith("client.") &&
+    !tokenKey.startsWith("user.") &&
+    tokenKey !== "doc.provider_name" &&
+    tokenKey !== "doc.provider_signature_name"
+  ) {
+    return "This value is a date or a detail of the document, so there is nothing for staff to change. It always prints the current value.";
+  }
+  if (tokenKey === "client.record_id" || tokenKey === "client.chart_id" || tokenKey === "client.ssn_masked") {
+    return "This value identifies the client, so it always prints as it is on the chart.";
+  }
+  return "";
+}
 
 /* Client questions: the customer's own questions (Admin Center > Client questions). A field linked to one stores the
    question's name as "clientQuestion"; publishing links the field snapshot row to the question and the answer is then
@@ -316,26 +349,10 @@ function normalizeClientQuestionType(raw: unknown): string {
     .replace(/^_+/, "")
     .toLowerCase();
 }
-/** Which questions a fixed-layout field can answer: the field keeps its own type, so the answer types must agree. */
 /* Same wording and tooltip as the Form Studio designer: keep the two alike. */
 const CLIENT_QUESTION_INACTIVE_TIP =
   "This client question is switched off on the Client questions page, or it does not exist in this environment. The field stays on this template and keeps working. If the question is only switched off, answers are still reported with it; it just cannot be added to other fields. Switch it back on there, or unlink the field to make it a regular field.";
 
-function clientQuestionFitsField(type: FieldType, dataType: string): boolean {
-  switch (type) {
-    case "checkbox":
-      return dataType === "boolean";
-    case "date":
-      return dataType === "date";
-    case "select":
-    case "radio":
-      return dataType === "singleselect";
-    case "text":
-      return dataType === "text" || dataType === "textarea" || dataType === "integer" || dataType === "decimal";
-    default:
-      return false;
-  }
-}
 function clientQuestionTypeText(dataType: string): string {
   switch (dataType) {
     case "boolean":
@@ -633,6 +650,11 @@ const TOOL_RAIL_ITEMS: Array<{
   place?: "signature" | "initials" | "date" | "name";
   /** earlier names of the tool, found by the palette search ("Select" finds Dropdown) */
   aliases?: string;
+  /** a Client questions tool (0.14.0): the question the new field answers, and its choices */
+  clientQuestion?: string;
+  seedOptions?: string[];
+  /** second line of the tool (the answer type of a client question) */
+  sub?: string;
 }> = [
   {
     id: "text",
@@ -1648,6 +1670,10 @@ function normalizeField(input: any, index: number): TemplateField {
   const required = Boolean(input?.required);
   const owner = typeof input?.owner === "string" ? input.owner.trim() : "";
   const clientQuestion = typeof input?.clientQuestion === "string" ? input.clientQuestion.trim() : "";
+  const prefillTokenKey =
+    !clientQuestion && (type === "text" || type === "date") && typeof input?.prefillTokenKey === "string"
+      ? input.prefillTokenKey.trim()
+      : "";
 
   return {
     id,
@@ -1673,7 +1699,8 @@ function normalizeField(input: any, index: number): TemplateField {
     align,
     required,
     owner,
-    clientQuestion
+    clientQuestion,
+    prefillTokenKey
   };
 }
 
@@ -1789,7 +1816,8 @@ function buildTemplateJson(
       align: field.align,
       required: field.required,
       ...(field.owner ? { owner: field.owner } : {}),
-      ...(field.clientQuestion ? { clientQuestion: field.clientQuestion } : {})
+      ...(field.clientQuestion ? { clientQuestion: field.clientQuestion } : {}),
+      ...(field.prefillTokenKey ? { prefillTokenKey: field.prefillTokenKey } : {})
     })),
     meta: {
       units: "pt",
@@ -1885,7 +1913,8 @@ function areFieldsEqual(
       a.align !== b.align ||
       a.required !== b.required ||
       a.owner !== b.owner ||
-      a.clientQuestion !== b.clientQuestion
+      a.clientQuestion !== b.clientQuestion ||
+      a.prefillTokenKey !== b.prefillTokenKey
     ) {
       return false;
     }
@@ -3343,6 +3372,8 @@ export default function PdfDesignerCore(
     }
     return map;
   }, [props]);
+  const [questionMoreOpen, setQuestionMoreOpen] = useState(false);
+  const [questionMoreSearch, setQuestionMoreSearch] = useState("");
   const tokenCatalog = useMemo<TokenCatalogEntry[]>(() => {
     const source = props.tokenCatalogSource;
     const keyAttr = props.tokenCatalogKeyAttr;
@@ -3448,6 +3479,33 @@ export default function PdfDesignerCore(
         h: 22
       }));
   }, [hasTokenCatalog, props.paletteTokenKeys, tokenCatalog]);
+  /* Client questions (0.14.0, as the Form Studio toolbox group): a tool per active question places a field of the kind
+     that fits its answer. A pick-several question has no field of that kind on a fixed layout: listed, not placeable. */
+  const questionToolItems = useMemo<(typeof TOOL_RAIL_ITEMS)[number][]>(
+    () =>
+      clientQuestionCatalog.map((entry) => ({
+        id: `question:${entry.name}`,
+        type: (entry.dataType === "boolean"
+          ? "checkbox"
+          : entry.dataType === "date"
+          ? "date"
+          : entry.dataType === "singleselect"
+          ? "select"
+          : "text") as FieldType,
+        glyph: entry.kpi ? "KPI" : "Q",
+        tooltip: entry.kpi
+          ? `Client question. Answers count toward the KPI "${entry.kpi}".`
+          : "Client question. Answers on any template are reported together.",
+        label: entry.label || entry.name,
+        keyBase: entry.name,
+        seedLabel: entry.label || entry.name,
+        clientQuestion: entry.name,
+        seedOptions: entry.choices,
+        sub: entry.kpi ? `KPI: ${entry.kpi}` : clientQuestionTypeText(entry.dataType),
+        aliases: `question custom field kpi ${entry.name} ${entry.kpi}`
+      })),
+    [clientQuestionCatalog]
+  );
   const visibleToolRailItems = useMemo(
     () =>
       TOOL_RAIL_ITEMS.filter(
@@ -3459,8 +3517,8 @@ export default function PdfDesignerCore(
     [hasTokenCatalog, paletteToolVisibilityById]
   );
   const placementToolCandidates = useMemo(
-    () => [...visibleToolRailItems, ...tokenToolItems],
-    [tokenToolItems, visibleToolRailItems]
+    () => [...visibleToolRailItems, ...tokenToolItems, ...questionToolItems],
+    [tokenToolItems, visibleToolRailItems, questionToolItems]
   );
   const hasVisibleFieldPropertyControls =
     showPropertyKey ||
@@ -4815,6 +4873,7 @@ export default function PdfDesignerCore(
           | "backgroundColor"
           | "required"
           | "owner"
+          | "clientQuestion"
         >
       >
     ): TemplateField => {
@@ -4884,7 +4943,8 @@ export default function PdfDesignerCore(
         align,
         required: overrides?.required ?? false,
         owner: overrides?.owner ?? "",
-        clientQuestion: ""
+        clientQuestion: overrides?.clientQuestion ?? "",
+        prefillTokenKey: ""
       };
     },
     [pageIndex, pageSize, snapEnabled]
@@ -4916,6 +4976,7 @@ export default function PdfDesignerCore(
           | "backgroundColor"
           | "required"
           | "owner"
+          | "clientQuestion"
         >
       >
     ) => {
@@ -4950,6 +5011,7 @@ export default function PdfDesignerCore(
           | "backgroundColor"
           | "required"
           | "owner"
+          | "clientQuestion"
         >
       >
     ) => {
@@ -5278,6 +5340,9 @@ export default function PdfDesignerCore(
         return { signerKey: "", chip: "", main: shapeName, sub: "Template content", badge: "shape" };
       }
       const optionLabel = keyOptionLabelByValue[field.key];
+      const questionLabel = field.clientQuestion
+        ? clientQuestionCatalog.find((entry) => entry.name === field.clientQuestion)?.label || field.clientQuestion
+        : "";
       if (field.type === "multiVariableText") {
         const text = field.variablesSampleData.trim();
         return {
@@ -5291,12 +5356,16 @@ export default function PdfDesignerCore(
       return {
         signerKey: "",
         chip: "",
-        main: field.label.trim() || optionLabel || typeNames[field.type],
-        sub: optionLabel ? "Client data · fills itself" : "Filled in while drafting",
+        main: field.label.trim() || questionLabel || optionLabel || typeNames[field.type],
+        sub: field.clientQuestion
+          ? "Client question"
+          : optionLabel
+          ? "Client data · fills itself"
+          : "Filled in while drafting",
         badge: typeNames[field.type].toLowerCase()
       };
     },
-    [keyOptionLabelByValue, signerTitle]
+    [clientQuestionCatalog, keyOptionLabelByValue, signerTitle]
   );
   /** Give fields to a signer ("" = anyone). Signatures change their signer; fill-in fields change who fills them in. */
   const assignFieldsToSigner = useCallback(
@@ -5397,7 +5466,10 @@ export default function PdfDesignerCore(
       type="button"
     >
       <span className="pdf-template-designer__palette-tool-icon">{item.glyph}</span>
-      <span className="pdf-template-designer__palette-tool-text">{item.label}</span>
+      <span className="pdf-template-designer__palette-tool-text">
+        {item.label}
+        {item.sub ? <span className="pdf-template-designer__palette-tool-sub">{item.sub}</span> : null}
+      </span>
     </button>
   );
   /* Palette groups, in the order both designers share: Fills in, Signs, Form content, Client data (0.10.0). */
@@ -5426,8 +5498,22 @@ export default function PdfDesignerCore(
   const showClientDataGroup =
     hasTokenCatalog &&
     (!paletteQuery || paletteTokenTools.length > 0 || Boolean(paletteClientDataText) || "more client data".includes(paletteQuery));
+  const paletteQuestionTools = questionToolItems.filter((item) => toolMatches(item, "Client questions"));
+  const placedQuestions = new Set(fields.map((field) => field.clientQuestion).filter(Boolean));
+  // 0.14.0: the group is the size of Client data: the first five, the rest under "More client questions…" with its
+  // own search (as Form Studio). A toolbox search lists every match.
+  const QUESTION_TOOLS_SHOWN = 5;
+  const questionSearchText = questionMoreSearch.trim().toLowerCase();
+  const shownQuestionTools = paletteQuery
+    ? paletteQuestionTools
+    : questionMoreOpen
+    ? paletteQuestionTools.filter(
+        (item) => !questionSearchText || `${item.label} ${item.clientQuestion || ""}`.toLowerCase().includes(questionSearchText)
+      )
+    : paletteQuestionTools.slice(0, QUESTION_TOOLS_SHOWN);
   const paletteHasMatches =
-    paletteFillTools.length + paletteSignTools.length + paletteContentTools.length > 0 || showClientDataGroup;
+    paletteFillTools.length + paletteSignTools.length + paletteContentTools.length + paletteQuestionTools.length > 0 ||
+    showClientDataGroup;
   const placingKindClass = `is-signer-${signerKindOfKey(placingFor) || "anyone"}`;
   const selectedFieldEnumOptions = useMemo(
     () => normalizeOptionStrings(selectedFieldSourceKeyOption?.options),
@@ -5727,7 +5813,9 @@ export default function PdfDesignerCore(
       );
       return {
         key,
-        owner: TOOL_GROUP_FILLS.includes(tool.id) ? placing : "",
+        owner: TOOL_GROUP_FILLS.includes(tool.id) || tool.clientQuestion ? placing : "",
+        clientQuestion: tool.clientQuestion,
+        options: tool.seedOptions && tool.seedOptions.length > 0 ? tool.seedOptions : undefined,
         label: tool.seedLabel || "",
         variablesSampleData:
           tool.type === "multiVariableText"
@@ -5750,6 +5838,8 @@ export default function PdfDesignerCore(
           | "align"
           | "showLabel"
           | "owner"
+          | "clientQuestion"
+          | "options"
         >
       >;
     },
@@ -8870,9 +8960,6 @@ export default function PdfDesignerCore(
                     <div className="pdf-template-designer__token-palette">
                       <div className="pdf-template-designer__token-palette-head">
                         Client data
-                        <span className="pdf-template-designer__token-palette-badge">
-                          auto-filled
-                        </span>
                       </div>
                       {paletteTokenTools.map((item) => {
                         const entry = tokenCatalog.find(
@@ -8922,6 +9009,53 @@ export default function PdfDesignerCore(
                         </button>
                         {tokenPicker?.mode === "add" ? renderTokenPicker() : null}
                       </div>
+                    </div>
+                  ) : null}
+                  {paletteQuestionTools.length > 0 ? (
+                    <div className="pdf-template-designer__question-palette" data-tool-group="client-questions">
+                      <div className="pdf-template-designer__token-palette-head pdf-template-designer__question-palette-head">
+                        Client questions
+                      </div>
+                      {!paletteQuery && questionMoreOpen ? (
+                        <input
+                          className="pdf-template-designer__input pdf-template-designer__question-search"
+                          type="search"
+                          placeholder="Find a client question…"
+                          aria-label="Find a client question"
+                          value={questionMoreSearch}
+                          autoFocus
+                          onChange={(event) => setQuestionMoreSearch(event.target.value)}
+                        />
+                      ) : null}
+                      {shownQuestionTools.map((item) =>
+                        renderPaletteTool(
+                          item,
+                          placedQuestions.has(item.clientQuestion || "")
+                            ? "Already on this template"
+                            : clientQuestionCatalog.find((entry) => entry.name === item.clientQuestion)?.dataType ===
+                              "multipleselect"
+                            ? "A pick-several question cannot be placed on a PDF template. Use a Form Studio template for it."
+                            : undefined
+                        )
+                      )}
+                      {!paletteQuery && questionMoreOpen && shownQuestionTools.length === 0 ? (
+                        <div className="pdf-template-designer__status">No client question matches your search.</div>
+                      ) : null}
+                      {!paletteQuery && paletteQuestionTools.length > QUESTION_TOOLS_SHOWN ? (
+                        <button
+                          type="button"
+                          className="pdf-template-designer__button pdf-template-designer__palette-tool pdf-template-designer__palette-tool--more"
+                          aria-expanded={questionMoreOpen}
+                          onClick={() => {
+                            setQuestionMoreOpen((open) => !open);
+                            setQuestionMoreSearch("");
+                          }}
+                        >
+                          <span className="pdf-template-designer__palette-tool-text">
+                            {questionMoreOpen ? "Show fewer client questions" : "More client questions…"}
+                          </span>
+                        </button>
+                      ) : null}
                     </div>
                   ) : null}
                 </div>
@@ -9616,7 +9750,7 @@ export default function PdfDesignerCore(
                     disabled={!selectedField || !showPropertyDuplicateAction}
                     title="Duplicate selected field"
                   >
-                    ≡
+                    ⧉
                   </button>
                   <div className="pdf-template-designer__inspector-title">
                     {selectedFieldIsSignerPlace ? "Selected place" : "Selected field"}
@@ -9873,72 +10007,154 @@ export default function PdfDesignerCore(
                           </select>
                         </div>
                       ) : null}
-                      {!selectedFieldIsSignerPlace &&
-                      !fieldShapeOf(selectedField) &&
-                      (selectedField.clientQuestion ||
-                        (FILL_FIELD_TYPES.includes(selectedField.type) && clientQuestionCatalog.length > 0))
+                      {(() => {
+                        const printedToken = clientDataTokenOfField(selectedField);
+                        const fieldToken =
+                          !printedToken && !selectedField.clientQuestion ? selectedField.prefillTokenKey : "";
+                        if (!printedToken && !fieldToken) {
+                          return null;
+                        }
+                        const already = printedToken
+                          ? fields.find(
+                              (field) => field.id !== selectedField.id && field.prefillTokenKey === printedToken
+                            )
+                          : undefined;
+                        const blocked = printedToken
+                          ? clientDataEditBlockedReason(printedToken) ||
+                            (already
+                              ? `This is already on the template as a field staff can change ("${
+                                  already.label || already.key
+                                }", key ${already.key}). It can be there once.`
+                              : "")
+                          : "";
+                        const entry = tokenCatalog.find((candidate) => candidate.key === (printedToken || fieldToken));
+                        return (
+                          <div
+                            className="pdf-template-designer__client-data-switch"
+                            data-client-data={printedToken || fieldToken}
+                          >
+                            <div className="pdf-template-designer__label">Client data</div>
+                            <label
+                              className={`pdf-template-designer__toggle${blocked ? " is-disabled" : ""}`}
+                              title={blocked || undefined}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={Boolean(fieldToken)}
+                                disabled={Boolean(blocked)}
+                                onChange={(event) =>
+                                  event.target.checked
+                                    ? updateField(selectedField.id, {
+                                        type: printedToken === "client.dob" ? "date" : "text",
+                                        key: nextPrefixedFieldKey(
+                                          printedToken,
+                                          fields.filter((field) => field.id !== selectedField.id)
+                                        ),
+                                        label: selectedField.label || (entry ? entry.label : printedToken),
+                                        variablesSampleData: "",
+                                        prefillTokenKey: printedToken
+                                      })
+                                    : updateField(selectedField.id, {
+                                        type: "multiVariableText",
+                                        key: nextPrefixedFieldKey(
+                                          TOKEN_FIELD_KEY_BASE,
+                                          fields.filter((field) => field.id !== selectedField.id)
+                                        ),
+                                        variablesSampleData: `{${fieldToken}}`,
+                                        prefillTokenKey: "",
+                                        required: false,
+                                        owner: "",
+                                        format: ""
+                                      })
+                                }
+                              />
+                              {CLIENT_DATA_EDIT_LABEL}
+                            </label>
+                            <div className="pdf-template-designer__status">
+                              {blocked
+                                ? blocked
+                                : fieldToken
+                                ? "On: the field starts with the client's value and staff can change it. A change made here stays on this document. It does not update the client's chart."
+                                : "Off: prints the client's value as it is on the chart. Nobody answers it. Switch on to let staff change it on a document."}
+                            </div>
+                          </div>
+                        );
+                      })()}
+                      {/* 0.14.0: the same "Default from token" list Form Studio has under Value & prefill, so a
+                          regular text or date field can start with client data without being placed from the
+                          Client data group. Stored as prefillTokenKey; the server fills it when the document opens. */}
+                      {(selectedField.type === "text" || selectedField.type === "date") &&
+                      !selectedField.clientQuestion ? (
+                        <div className="pdf-template-designer__prefill" data-prefill={selectedField.prefillTokenKey}>
+                          <div className="pdf-template-designer__label">Default from token</div>
+                          <select
+                            className="pdf-template-designer__select"
+                            value={selectedField.prefillTokenKey}
+                            onChange={(event) => updateField(selectedField.id, { prefillTokenKey: event.target.value })}
+                          >
+                            <option value="">None</option>
+                            {selectedField.prefillTokenKey &&
+                            !tokenCatalog.some((entry) => entry.key === selectedField.prefillTokenKey) ? (
+                              <option value={selectedField.prefillTokenKey}>{selectedField.prefillTokenKey}</option>
+                            ) : null}
+                            <optgroup label="Now">
+                              {tokenCatalog
+                                .filter((entry) => entry.kind === "computed")
+                                .map((entry) => (
+                                  <option key={entry.key} value={entry.key}>
+                                    {entry.label}
+                                  </option>
+                                ))}
+                            </optgroup>
+                            {tokenCatalog
+                              .filter((entry) => entry.kind !== "computed")
+                              .map((entry) => (
+                                <option key={entry.key} value={entry.key}>
+                                  {entry.label} ({entry.key})
+                                </option>
+                              ))}
+                          </select>
+                          <div className="pdf-template-designer__status">
+                            Prefills this field from client or document data, or with the current date or time, when
+                            the document opens. Applied only while the field has no answer.
+                          </div>
+                        </div>
+                      ) : null}
+                      {selectedField.clientQuestion
                         ? (() => {
                             const linked = clientQuestionCatalog.find(
                               (entry) => entry.name === selectedField.clientQuestion
                             );
-                            const usedElsewhere = new Set(
-                              fields
-                                .filter((field) => field.id !== selectedField.id && field.clientQuestion)
-                                .map((field) => field.clientQuestion)
-                            );
-                            const choices = clientQuestionCatalog.filter(
-                              (entry) =>
-                                entry.name === selectedField.clientQuestion ||
-                                (clientQuestionFitsField(selectedField.type, entry.dataType) &&
-                                  !usedElsewhere.has(entry.name))
-                            );
                             return (
-                              <div className="pdf-template-designer__client-question">
-                                <div className="pdf-template-designer__label">Client question</div>
-                                <select
-                                  className="pdf-template-designer__select"
-                                  value={selectedField.clientQuestion}
-                                  onChange={(event) => {
-                                    const entry = clientQuestionCatalog.find(
-                                      (candidate) => candidate.name === event.target.value
-                                    );
-                                    updateField(selectedField.id, {
-                                      clientQuestion: entry ? entry.name : "",
-                                      ...(entry &&
-                                      (selectedField.type === "select" || selectedField.type === "radio") &&
-                                      entry.choices.length > 0
-                                        ? { options: entry.choices }
-                                        : {})
-                                    });
-                                  }}
+                              <div
+                                className="pdf-template-designer__client-question"
+                                data-client-question={selectedField.clientQuestion}
+                              >
+                                <button
+                                  type="button"
+                                  className="pdf-template-designer__button pdf-template-designer__client-question-unlink"
+                                  title="Make this a regular field. It keeps its type, choices and answers, but new answers are no longer reported with the client question."
+                                  onClick={() => updateField(selectedField.id, { clientQuestion: "" })}
                                 >
-                                  <option value="">None (regular field)</option>
-                                  {selectedField.clientQuestion && !linked ? (
-                                    <option value={selectedField.clientQuestion}>
-                                      {selectedField.clientQuestion} (not an actively tracked question)
-                                    </option>
-                                  ) : null}
-                                  {choices.map((entry) => (
-                                    <option key={entry.name} value={entry.name}>
-                                      {entry.label} ({clientQuestionTypeText(entry.dataType)})
-                                    </option>
-                                  ))}
-                                </select>
-                                {selectedField.clientQuestion && !linked ? (
+                                  Unlink
+                                </button>
+                                <div className="pdf-template-designer__label">Client question</div>
+                                <div className="pdf-template-designer__client-question-name">
+                                  {linked ? linked.label || linked.name : selectedField.clientQuestion}
+                                </div>
+                                {linked ? (
+                                  <div className="pdf-template-designer__status">
+                                    {linked.kpi
+                                      ? `The answer is reported with every other answer to this question and counts toward the KPI "${linked.kpi}".`
+                                      : "The answer is reported with every other answer to this question, on any template and at intake."}
+                                  </div>
+                                ) : (
                                   <span
                                     className="pdf-template-designer__client-question-inactive"
                                     title={CLIENT_QUESTION_INACTIVE_TIP}
                                   >
                                     Not an actively tracked question
                                   </span>
-                                ) : (
-                                  <div className="pdf-template-designer__status">
-                                    {linked
-                                      ? linked.kpi
-                                        ? `The answer is reported with every other answer to this question and counts toward the KPI "${linked.kpi}".`
-                                        : "The answer is reported with every other answer to this question, on any template and at intake."
-                                      : "Pick a client question to report this answer with the intake answers to the same question. Only questions that fit this kind of field are listed, each once per template."}
-                                  </div>
                                 )}
                               </div>
                             );

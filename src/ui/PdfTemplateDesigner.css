@@ -152,6 +152,10 @@
   flex: 1 1 auto;
 }
 
+.pdf-template-designer__toolbar .pdf-template-designer__toggle {
+  margin: 0;
+}
+
 .pdf-template-designer__toolbar .pdf-template-designer__status {
   white-space: nowrap;
 }
@@ -844,8 +848,8 @@
 
 .pdf-template-designer__inspector-title {
   text-align: center;
-  font-weight: 700;
-  font-size: 28px;
+  font-weight: 600;
+  font-size: 14px;
 }
 
 .pdf-template-designer__inspector-nav {
@@ -1024,8 +1028,7 @@
 }
 
 .pdf-template-designer__client-question-inactive {
-  display: inline-block;
-  margin-top: 6px;
+  justify-self: start;
   padding: 2px 8px;
   border: 1px solid #f5d0a9;
   border-radius: 999px;
@@ -2370,4 +2373,54 @@
 .pdf-template-designer__turn-kept-ink img {
   max-width: 100%;
   max-height: 140px;
+}
+
+/* 0.14.0: the switch on a placed client data item (as Form Studio 0.30.0) */
+.pdf-template-designer__client-data-switch,
+.pdf-template-designer__client-question {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px 12px;
+  border: 1px solid #cfe6d8;
+  border-radius: 8px;
+  background: #f3faf6;
+}
+.pdf-template-designer__client-question {
+  position: relative;
+  border-color: #c7d7fb;
+  background: #f4f7ff;
+}
+.pdf-template-designer__client-data-switch .pdf-template-designer__toggle {
+  font-weight: 600;
+  cursor: pointer;
+}
+.pdf-template-designer__client-data-switch .pdf-template-designer__toggle.is-disabled,
+.pdf-template-designer__client-data-switch .pdf-template-designer__toggle.is-disabled input {
+  cursor: not-allowed;
+  opacity: 0.7;
+}
+
+/* 0.14.0: Client questions group in the toolbox; a linked field shows its question */
+.pdf-template-designer__question-palette {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+}
+.pdf-template-designer__palette-tool-sub {
+  display: block;
+  font-size: 11px;
+  font-weight: 400;
+  opacity: 0.7;
+}
+.pdf-template-designer__client-question-name {
+  color: #1e3a8a;
+  font-weight: 600;
+}
+.pdf-template-designer__client-question-unlink {
+  position: absolute;
+  top: 7px;
+  right: 8px;
+  padding: 3px 9px;
+  border-color: #c7d7fb;
+  color: #1f57c9;
 }

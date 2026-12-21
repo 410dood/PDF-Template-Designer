@@ -1,3 +1,23 @@
+## 0.15.0 (chips and cards, as in Form Studio 0.31.0)
+Bill, 12/21: the same clean-up on both designers.
+- CHANGE (designer, field properties): Client question is a card like Client data, with Unlink in its corner.
+- CHANGE (designer, field list): a field linked to a client question shows the question's name and "Client question". It said "Text field".
+- CHANGE: "Selected field" has a normal size; the duplicate button beside it has the duplicate sign; Snap lines up with the toolbar buttons.
+- No widget XML change.
+
+## 0.14.0 (client data: staff can change it, as in Form Studio)
+Bill, 12/18: the two designers must offer the same options. Form Studio 0.30.0 has one Client data list and one switch on the placed item; this designer had the list but no way to let staff change the value.
+- NEW (designer, field properties): a placed client data item (a text that holds one client data value and nothing else) has the switch "Staff can change this on the document", off by default. Off: it prints the client's value and nobody answers it, as before. On: it becomes a text field (a date field for the date of birth) that starts with the client's value when the document opens; a change stays on the document and does not update the client's chart. Switching keeps the item's place and size; the key changes (`tokentext_1` <-> `client_city_1`).
+- The switch is disabled, with the reason as a tooltip and as text, on a value that does not come from the chart (dates, document details), on the chart ID, record ID and masked SSN, and when the same item is already on the template as a field staff can change.
+- The field stores the client data key as `prefillTokenKey`, the name Form Studio uses, so publishing and the prefill at document open (model side) treat both designers alike. Linking the field to a client question clears it.
+- CHANGE (designer, toolbox): the "auto-filled" tag on the Client data group is gone, as in Form Studio.
+- A text that mixes words and client data ("Text with client data") shows no switch.
+- NEW (designer, toolbox): group "Client questions", as in Form Studio: one tool per active question (chip Q, or KPI), with its answer type under the name. It places a field of the kind that fits the answer (Yes / No: checkbox; Date: date; Pick one: drop-down with the question's choices; everything else: text), linked to the question, for the signer chosen under "Placing for". A question can be on a template once ("Already on this template"); a pick-several question is listed but cannot be placed on a PDF template, and says so.
+- REMOVED (designer, field properties): the "Client question" list on a regular field. Bill, 12/18: a question is added from the toolbox. A field that has a question shows its wording and "Unlink".
+- NEW (designer, field properties): "Default from token" on a regular text or date field, the list Form Studio has under "Value & prefill": None, the current date and time, then client and document data. The field starts with that value when the document opens, while it has no answer. Stored as `prefillTokenKey`, so a field set this way and a client data item switched to "Staff can change this" are the same thing. Not offered on a field linked to a client question.
+- No widget XML change.
+- CHANGE (designer, toolbox): Client questions shows the first five; "More client questions…" opens the rest with a search, as in Form Studio. A toolbox search lists every match.
+
 ## 0.13.0 (client questions on fixed-layout templates)
 Bill + Heather, 12/18: a customer's own question is defined once (Admin Center > Client questions) and reported the same way wherever it is asked. The same link as Form Studio 0.29.0, so both designers work alike.
 - NEW (designer, field properties): "Client question" on a text, date, checkbox, drop-down or radio field. The list holds the active questions whose answer type fits the field (checkbox: Yes / No; date: Date; text: short text, long text, numbers; drop-down / radio: Pick one), each once per template. Picking one stores its name on the field as `clientQuestion`; a drop-down or radio field takes the question's choices. "None (regular field)" takes the link off. The key, label and position stay the template's.
